@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "europe-electricity-mcp-server",
   "version": "0.1.0",
-  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -60,7 +60,7 @@
     },
     "EUROGRID_CACHE_MAX_MB": {
       "title": "Cache size in MB",
-      "description": "Size above which the data used longest ago is deleted, at least 512.",
+      "description": "Size in MB above which data from before last month is deleted, longest unused first. At least 512.",
       "type": "number",
       "required": false,
       "default": 2048,

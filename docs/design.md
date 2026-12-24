@@ -332,7 +332,7 @@ One SQLite file, `cache-v1.db`, through `node:sqlite` in WAL mode. One worker th
 
 ## Configuration
 
-`config/server-config.ts` parses the variables in `setup()`; the README lists them. `EUROGRID_CLAMP_LIMITS` and `EUROGRID_DATAFRAME_DROP_ENABLED` shape the tool list, which is built before `setup()` runs, so they are also read earlier, with the default for an invalid value, and `setup()` then reports it. One of `ENTSOE_EMAIL` and `ENTSOE_PASSWORD` without the other fails the start. Without both, the server starts, `eurogrid_list_reference` works, and data calls fail as `credential_missing`.
+`config/server-config.ts` parses the variables in `setup()`; the README lists them. `EUROGRID_CLAMP_LIMITS` and `EUROGRID_DATAFRAME_DROP_ENABLED` shape the tool list, which is built before `setup()` runs, so they are also read earlier, with the default for an invalid value, and `setup()` then reports it. One of `ENTSOE_EMAIL` and `ENTSOE_PASSWORD` without the other fails the start. Without both, the server starts, `eurogrid_list_reference` works, and data calls answer from files already in the cache, as stale, or fail as `credential_missing`.
 
 `CANVAS_PROVIDER_TYPE` defaults to `duckdb`, and to `none` in the `.mcpb`, which ships no native module. With `none` the SQL tools aren't listed, and the data tools have no `stage`.
 

@@ -2,7 +2,6 @@ name: Feature Request
 description: Suggest a new feature or improvement for europe-electricity-mcp-server
 labels: ["enhancement"]
 assignees: ["cyanheads"]
-# The secondary labels listed below must exist in the repo — create each once: gh label create <name>
 body:
   - type: markdown
     attributes:
@@ -17,7 +16,7 @@ body:
     id: use-case
     attributes:
       label: Use case
-      description: What problem does this solve? Who benefits? Two or three sentences.
+      description: What question about European electricity can't the server answer today, or answers badly? Two or three sentences. Name the area, dataset and period.
     validations:
       required: true
 

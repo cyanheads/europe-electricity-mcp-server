@@ -1,7 +1,7 @@
 {
   "name": "europe-electricity-mcp-server",
   "version": "0.1.0",
-  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -29,8 +29,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "europe-electricity-mcp-server",
-    "shortDescription": "Query ENTSO-E data on European electricity through MCP.",
-    "longDescription": "Read-only access to the ENTSO-E Transparency Platform: day-ahead and intraday electricity prices, generation by fuel and by plant, load and its forecasts, cross-border flows, outages, imbalance prices, installed capacity and hydro storage for Europe's bidding zones. Needs a free Transparency Platform account.",
+    "shortDescription": "Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Read-only access to the ENTSO-E Transparency Platform: day-ahead and intraday electricity prices, generation by fuel and by plant, load and its forecasts, cross-border flows, outages, imbalance prices, installed capacity and reservoir levels for Europe's bidding zones and countries. Areas take plain names or codes, and long windows can be staged as DuckDB tables for SQL. Needs a free ENTSO-E Transparency Platform account.",
     "developerName": "cyanheads",
     "category": "energy",
     "capabilities": [

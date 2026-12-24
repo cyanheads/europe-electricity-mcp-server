@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "europe-electricity-mcp-server",
   "version": "0.1.0",
-  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -52,7 +52,7 @@
     "EUROGRID_CACHE_MAX_MB": {
       "type": "number",
       "title": "Cache size in MB",
-      "description": "Size above which the data used longest ago is deleted, at least 512.",
+      "description": "Size in MB above which data from before last month is deleted, longest unused first. At least 512.",
       "sensitive": false,
       "default": 2048,
       "min": 512
@@ -70,6 +70,13 @@
       "description": "Adds eurogrid_dataframe_drop, which deletes a staged table before it expires.",
       "sensitive": false,
       "default": false
+    },
+    "CANVAS_PROVIDER_TYPE": {
+      "type": "string",
+      "title": "SQL engine",
+      "description": "Engine for SQL over staged tables: 'duckdb', or 'none' to turn staging and the dataframe tools off. Leave blank for duckdb.",
+      "sensitive": false,
+      "default": ""
     }
   },
   "mcpServers": {
@@ -86,7 +93,8 @@
         "EUROGRID_CACHE_DIR": "${user_config.EUROGRID_CACHE_DIR}",
         "EUROGRID_CACHE_MAX_MB": "${user_config.EUROGRID_CACHE_MAX_MB}",
         "EUROGRID_CLAMP_LIMITS": "${user_config.EUROGRID_CLAMP_LIMITS}",
-        "EUROGRID_DATAFRAME_DROP_ENABLED": "${user_config.EUROGRID_DATAFRAME_DROP_ENABLED}"
+        "EUROGRID_DATAFRAME_DROP_ENABLED": "${user_config.EUROGRID_DATAFRAME_DROP_ENABLED}",
+        "CANVAS_PROVIDER_TYPE": "${user_config.CANVAS_PROVIDER_TYPE}"
       }
     }
   }

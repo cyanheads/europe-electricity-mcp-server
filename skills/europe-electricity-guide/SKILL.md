@@ -27,7 +27,7 @@ A plant's name can fit several plants. The answer then lists them under `ambiguo
 
 ### Before comparing two answers
 
-- **Check `areas` in both.** One name means different areas in different tools. "Germany" is the price zone DE_LU, Luxembourg included, for prices, price drivers, outages and plants, but the country DE for load, generation, flows and capacity by fuel. To set generation beside a price, ask for "DE-LU" in both.
+- **Check `areas` in both.** One name means different areas in different tools. "Germany" is the price zone DE_LU, Luxembourg included, for prices, price drivers, outages and plants, but the country DE for load, generation, flows, capacity by fuel and imbalance prices (from 22 June 2022; DE_LU before). To set generation beside a price, ask for "DE-LU" in both.
 - **Norway, Sweden, Denmark and Italy have no national price.** Give the zones, or say how you averaged them. A plain mean over zones isn't what the country paid.
 - **Match the clocks.** Price tools run on the market day, midnight Central European time in nearly every zone. The others use the area's own time, so a Portuguese, Finnish or Greek day covers other hours in each. Compare by the offset in `start`, or join on `start_utc`.
 - **Match the resolution.** Coupled day-ahead prices went from 60 to 15 minutes on 1 October 2025. Counts of intervals before and after don't compare; hours do.
@@ -43,7 +43,7 @@ A plant's name can fit several plants. The answer then lists them under `ambiguo
 
 - **Negative or extreme prices come from `summary` or native rows.** An hourly mean can hide a negative quarter-hour.
 - **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap. `totals.by_day` shows which days were worst.
-- **A filter changes what totals mean.** With `text` or `asset`, a unit's whole loss counts even when another notice covers the same hours. Say "attributed by the operator to", not "lost because of".
+- **A filter changes what totals mean.** With `type`, `asset`, `text` or `min_unavailable_mw`, a unit's whole loss counts even when another notice covers the same hours. Say "attributed by the operator to", not "lost because of".
 - **Shares are of the fuels an area reports,** which can leave out small rooftop solar and other output the operator doesn't see. Storage charging is `consumption`, never subtracted from output.
 - **Physical flow is not trade.** Power crosses borders that nobody traded over. Use the physical basis for what the cables carried, a scheduled basis for what the market did, and never add the two.
 - **The system volume belongs to the whole country.** Italian zones all show Italy's: count it once.
@@ -69,7 +69,7 @@ No dataset states why a price was what it was. eurogrid_get_price_drivers shows 
 
 ### SQL over staged tables
 
-Set `stage` on the data tools, with `limit` 0 when only the table is needed, then call eurogrid_dataframe_describe with the returned table name for its columns, then eurogrid_dataframe_query. Rows are at published resolution. Tables last 24 hours from their last use and can be joined with each other. No table is made while files are still loading: repeat the call first.
+Set `stage` on the price, generation, load, flow, outage, imbalance or unit output tool (price drivers, capacity and reservoir levels have none, and neither does a server without SQL), with `limit` 0 when only the table is needed, then call eurogrid_dataframe_describe with the returned table name for its columns, then eurogrid_dataframe_query. Rows are at published resolution. Tables last 24 hours from their last use and can be joined with each other. No table is made while files are still loading: repeat the call first.
 
 - `start_utc` is the key to join on, together with the area, counterpart or unit code, and one fuel or auction. Tables of 15 and 60 minutes need the finer one averaged first: `date_trunc('hour', start_utc)`.
 - `left(start_local, 10)` is the local date. On the days the clocks change a date has 23 or 25 hours.
