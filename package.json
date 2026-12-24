@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/europe-electricity-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.cyanheads/europe-electricity-mcp-server",
   "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP.",
   "type": "module",

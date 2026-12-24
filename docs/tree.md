@@ -1,6 +1,6 @@
 # europe-electricity-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 11:55:42
+Generated on: 2026-12-24 12:08:59
 
 ```text
 europe-electricity-mcp-server/
@@ -24,6 +24,7 @@ europe-electricity-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -394,6 +395,7 @@ europe-electricity-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
