@@ -56,7 +56,7 @@ function contentOf(notice: StoredNotice): string {
   return JSON.stringify([dataset, assetOf(notice), type, status, start, end, segments]);
 }
 
-/** Some notices name an asset without giving its code. */
-function assetOf({ assetCodes, assetNames }: StoredNotice): string | null {
+/** The asset a notice is about. Some notices name an asset without giving its code. */
+export function assetOf({ assetCodes, assetNames }: StoredNotice): string | null {
   return assetCodes ?? assetNames;
 }

@@ -100,17 +100,12 @@ export async function resolveAreaWindows<D extends SeriesDataset>(
 
   const zones = [...new Set(named.areas.map(({ record }) => clockOf(record, use)))];
   const windows = new Map(zones.map((zone) => [zone, windowOf(zone)]));
-  const span = {
-    from: Math.min(...[...windows.values()].map((window) => window.from)),
-    to: Math.max(...[...windows.values()].map((window) => window.to)),
-  };
+  const span = spanOver([...windows.values()]);
   const resolution = resolveAreaInput(input.areas, { ...what, window: span });
   const areas = resolution.areas.map((area): AreaWindow => {
     const zone = clockOf(area.record, use);
     const whole = windows.get(zone) ?? windowOf(zone);
-    const from = Math.max(whole.from, area.span?.from ?? whole.from);
-    const to = Math.min(whole.to, area.span?.to ?? whole.to);
-    return { input: area.input, record: area.record, zone, span: from < to ? { from, to } : whole };
+    return { input: area.input, record: area.record, zone, span: clipSpan(whole, area.span) };
   });
 
   const overdue = resolution.areas.flatMap(({ record }) => {
@@ -131,6 +126,22 @@ export async function resolveAreaWindows<D extends SeriesDataset>(
     use,
     window: windowBounds(input, windows),
   };
+}
+
+/** From the earliest start to the latest end. */
+export function spanOver(spans: readonly Span[]): Span {
+  return {
+    from: Math.min(...spans.map(({ from }) => from)),
+    to: Math.max(...spans.map(({ to }) => to)),
+  };
+}
+
+/** A window cut to the part an area has, or the window itself when the two don't overlap or no part is given. */
+export function clipSpan(window: Span, part: Span | undefined): Span {
+  if (!part) return window;
+  const from = Math.max(window.from, part.from);
+  const to = Math.min(window.to, part.to);
+  return from < to ? { from, to } : window;
 }
 
 /** Whether any of the files is still loading or couldn't be loaded. */

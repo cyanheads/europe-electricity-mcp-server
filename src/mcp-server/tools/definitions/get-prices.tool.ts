@@ -37,6 +37,7 @@ import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
 import {
   type AreaWindow,
+  isUnsettled,
   newestMarketDay,
   resolveAreaWindows,
 } from '@/mcp-server/tools/windows.js';
@@ -202,7 +203,7 @@ export const getPrices = tool('eurogrid_get_prices', {
     const files = monthsOf(call.span).map((period): FileKey => ({ dataset: 'prices', period }));
 
     const { ensured, isPending, read } = await withFiles(ctx, files, async (ensured, slice) => {
-      const isPending = ensured.pending.length + ensured.failed.length > 0;
+      const isPending = isUnsettled(ensured);
       return {
         ensured,
         isPending,

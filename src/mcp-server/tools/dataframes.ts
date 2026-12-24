@@ -1,9 +1,11 @@
 /**
- * @fileoverview What the dataframe tools share: the canvas they need, their gate, and the table name input.
+ * @fileoverview What the dataframe tools share: the canvas they need, their gate, the table name input and the error for a
+ * table that isn't there.
  * @module mcp-server/tools/dataframes
  */
 
 import { type CreateAppOptions, disabledTool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { readSwitches } from '@/config/server-config.js';
 import { sentValue } from '@/mcp-server/tools/inputs.js';
 import { TABLE_NAME } from '@/services/canvas/select.js';
@@ -11,6 +13,18 @@ import { TABLE_NAME } from '@/services/canvas/select.js';
 const tableName = z
   .string()
   .regex(TABLE_NAME, 'Expected a name like df_7K2QX_M04TB: df and twice five letters or digits.');
+
+/** The `missing_table` declaration of a tool; `when` says how that tool is asked for the table. */
+export function missingTableError<const W extends string>(when: W) {
+  return {
+    reason: 'missing_table',
+    code: JsonRpcErrorCode.NotFound,
+    thrownBy: 'service',
+    when,
+    recovery:
+      'Use the name in staged.table or registered_as of the call that made the table; if it expired, repeat that call with stage true or register_as.',
+  } as const;
+}
 
 /** A table name that has to be there. */
 export function requiredTableInput(description: string) {

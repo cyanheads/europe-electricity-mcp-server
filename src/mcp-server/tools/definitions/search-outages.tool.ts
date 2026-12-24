@@ -36,13 +36,19 @@ import {
   noticeFields,
   noticeTrailer,
   pagedFields,
+  seriesEnvelopeFields,
   stagedFields,
   unitLossSchema,
 } from '@/mcp-server/tools/output-schemas.js';
 import { pageNotice, pageOf, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
-import { type SentWindow, windowBounds } from '@/mcp-server/tools/windows.js';
+import {
+  isUnsettled,
+  type SentWindow,
+  spanOver,
+  windowBounds,
+} from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import { withFiles } from '@/services/cache/serve-call.js';
@@ -278,14 +284,9 @@ export const searchOutages = tool('eurogrid_search_outages', {
   },
   output: z.object({
     ...envelopeFields,
-    window: z
-      .object({
-        from: z.string().describe('Start.'),
-        to: z.string().describe('End; a date is included whole.'),
-      })
-      .describe(
-        'The window as read. Equal timestamps are one moment. Pass both back unchanged for the next page.',
-      ),
+    window: seriesEnvelopeFields.window.describe(
+      'The window as read. Equal timestamps are one moment. Pass both back unchanged for the next page.',
+    ),
     totals: z
       .object({
         notices: z
@@ -420,7 +421,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
     const { ensured, matches, page, totals } = found;
     const window = windowBounds(input, new Map(zones.map((zone) => [zone, windowIn(zone)])));
     // Until every file is there, what is absent from the answer may still come.
-    const isLoaded = ensured.pending.length + ensured.failed.length === 0;
+    const isLoaded = !isUnsettled(ensured);
     const isSplit =
       totals !== undefined &&
       [input.type, input.asset, input.text, input.min_unavailable_mw].some(
@@ -559,11 +560,7 @@ function scopeOf(input: Input, dataset: DatasetId, now: number): Scope {
       ...(counterpart ? zonesOf(resolve([counterpart])) : []),
     ]),
   ];
-  const spans = zones.map(windowIn);
-  const span = {
-    from: Math.min(...spans.map(({ from }) => from)),
-    to: Math.max(...spans.map(({ to }) => to)),
-  };
+  const span = spanOver(zones.map(windowIn));
 
   const window = asRead(span);
   const named = areas && resolve(areas, window);

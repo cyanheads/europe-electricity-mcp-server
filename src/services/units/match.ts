@@ -189,7 +189,7 @@ export function nameFilter(
   const isNamed = wordFilter(input);
   const known = new Map<string, boolean>();
   return (names) => {
-    const written = names.filter(Boolean).join(' ');
+    const written = names.join(' ');
     const before = known.get(written);
     if (before !== undefined) return before;
     const found = isNamed(waysToWrite(written).flat());

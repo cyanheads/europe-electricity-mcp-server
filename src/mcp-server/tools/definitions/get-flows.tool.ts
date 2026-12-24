@@ -4,7 +4,6 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
@@ -14,8 +13,14 @@ import {
   loadingNotice,
   notify,
   point,
+  typeReadAs,
 } from '@/mcp-server/tools/envelope.js';
-import { LOAD_ERRORS, STAGING_ERRORS, WINDOW_ERRORS } from '@/mcp-server/tools/errors.js';
+import {
+  AREA_ERRORS,
+  LOAD_ERRORS,
+  STAGING_ERRORS,
+  WINDOW_ERRORS,
+} from '@/mcp-server/tools/errors.js';
 import {
   AREA_ALIASES,
   areaInput,
@@ -39,7 +44,7 @@ import {
 import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
-import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
+import { type AreaWindow, isUnsettled, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic, publishedPart } from '@/services/areas/resolve.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
@@ -190,14 +195,7 @@ export const getFlows = tool('eurogrid_get_flows', {
   enrichment: noticeFields,
   enrichmentTrailer: noticeTrailer,
   errors: [
-    {
-      reason: 'area_not_found',
-      code: JsonRpcErrorCode.NotFound,
-      thrownBy: 'service',
-      when: 'The area or the counterpart matched nothing.',
-      recovery:
-        'Call eurogrid_list_reference with topic "areas" and part of the name as filter, then pass a returned code.',
-    },
+    { ...AREA_ERRORS[0], when: 'The area or the counterpart matched nothing.' },
     ...WINDOW_ERRORS,
     ...LOAD_ERRORS,
     ...STAGING_ERRORS,
@@ -248,7 +246,8 @@ export const getFlows = tool('eurogrid_get_flows', {
         const stored = Map.groupBy(months.flat(), (series) =>
           series.area === record.eic ? (series.partner as Eic) : series.area,
         );
-        const choice = chooseCounterparts(record, [...stored.keys()].flatMap(knownArea), named);
+        const listed = [...stored.keys()].flatMap((eic) => areaByEic(eic) ?? []);
+        const choice = chooseCounterparts(record, listed, named);
         const since = firstDayOf([...stored.values()].flat());
         const from = filesRead([...call.searched, ensured]);
         const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }, from));
@@ -277,7 +276,7 @@ export const getFlows = tool('eurogrid_get_flows', {
 
     const shared = {
       now: getServices().now(),
-      pending: ensured.pending.length + ensured.failed.length > 0,
+      pending: isUnsettled(ensured),
       column: basis.columns[0],
       files: filesRead([...call.searched, ensured]),
     };
@@ -410,11 +409,6 @@ interface CounterpartChoice {
   reading: string[];
 }
 
-function knownArea(eic: Eic): AreaRecord[] {
-  const area = areaByEic(eic);
-  return area ? [area] : [];
-}
-
 const isWithin = (area: AreaRecord, around: AreaRecord): boolean =>
   around.zones?.includes(area.eic) === true || area.parent === around.eic;
 
@@ -427,7 +421,7 @@ function chooseCounterparts(
   listed: readonly AreaRecord[],
   named: AreaRecord | undefined,
 ): CounterpartChoice {
-  const level = (['CTY', 'BZN', 'CTA'] as const).find((type) => area.types.includes(type)) ?? 'CTA';
+  const level = typeReadAs(area, 'flow');
   const isEmpty = listed.length === 0;
   const answer = (
     partners: readonly AreaRecord[],

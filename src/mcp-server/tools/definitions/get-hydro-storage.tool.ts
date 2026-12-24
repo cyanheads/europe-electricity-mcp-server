@@ -7,7 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildSeriesEnvelope, loadingNotice, notify } from '@/mcp-server/tools/envelope.js';
+import {
+  buildSeriesEnvelope,
+  loadingNotice,
+  notify,
+  utcDate,
+} from '@/mcp-server/tools/envelope.js';
 import { AREA_ERRORS, LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
 import {
   AREAS_ALIASES,
@@ -24,6 +29,7 @@ import {
 } from '@/mcp-server/tools/output-schemas.js';
 import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
+import { isUnsettled } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { readStorageLevels } from '@/services/cache/reader.js';
 import { withFiles } from '@/services/cache/serve-call.js';
@@ -146,7 +152,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
       ),
     }));
 
-    const pending = ensured.pending.length + ensured.failed.length > 0;
+    const pending = isUnsettled(ensured);
     const newestOf = ({ eic }: AreaRecord) => newestWeek(levels.get(eic));
     const window = weeksToRead(
       asked,
@@ -218,10 +224,6 @@ function mondayOf(week: Week): number {
   return (week * 7 - 3) * DAY;
 }
 
-function dateOf(sec: number): string {
-  return new Date(sec * 1000).toISOString().slice(0, 10);
-}
-
 /** The week in which a moment falls on a clock in the zone. */
 function weekAt(sec: number, zone: string): Week {
   return Math.floor((toLocal(sec, zone) / DAY + 3) / 7);
@@ -263,7 +265,7 @@ function readWeek(name: string, text: string): Week {
   }
   const date = /^20\d{2}-\d{2}-\d{2}$/.test(text) ? Date.parse(text) / 1000 : Number.NaN;
   // A day that doesn't exist, such as 30 February, would be read as one of the next month.
-  if (Number.isNaN(date) || dateOf(date) !== text) {
+  if (Number.isNaN(date) || utcDate(date) !== text) {
     throw invalid("which isn't an ISO week (2026-W51) or a date (2026-12-16)");
   }
   return weekAt(date, 'UTC');
@@ -326,7 +328,7 @@ function weeklyCoverage(
   { newest, record, span, stored }: AreaLevels,
   { now, pending }: { now: number; pending: boolean },
 ): CoverageEntry {
-  const startOf = (week: Week) => startOfDay(dateOf(mondayOf(week)), record.timeZone);
+  const startOf = (week: Week) => startOfDay(utcDate(mondayOf(week)), record.timeZone);
   const weeks = weeksOf(span);
   const timeline: Timeline = {
     start: Float64Array.from(weeks, startOf),
@@ -353,7 +355,7 @@ function weeksOf({ from, to }: { from: Week; to: Week }): Week[] {
 function overdueNotes(areas: readonly AreaLevels[], now: number): string[] {
   const late = areas.flatMap(({ newest, record }) => {
     if (newest === undefined) return [];
-    const next = startOfDay(dateOf(mondayOf(newest + 1)), record.timeZone);
+    const next = startOfDay(utcDate(mondayOf(newest + 1)), record.timeZone);
     const due = dueAt('hydro_storage', 'stored', next, WEEK_MINUTES, record.marketZone);
     return due !== null && due < now ? `${record.name} ${weekLabel(newest)}` : [];
   });
@@ -375,7 +377,7 @@ function weekRows({ record, span, stored }: AreaLevels): RowSource<Row> {
       return {
         area: record.code,
         week: weekLabel(week),
-        week_start: dateOf(mondayOf(week)),
+        week_start: utcDate(mondayOf(week)),
         stored_mwh: value,
         ...reported({
           change_mwh: before === undefined ? undefined : roundPower(value - before),

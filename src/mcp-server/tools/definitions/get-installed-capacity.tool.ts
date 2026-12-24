@@ -4,14 +4,15 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { COAL_AND_GAS, FUELS } from '@/data/fuels.js';
+import { COAL_AND_GAS } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildEnvelope, loadingNotice, notify } from '@/mcp-server/tools/envelope.js';
+import { buildEnvelope, loadingNotice, notify, utcDate } from '@/mcp-server/tools/envelope.js';
 import { AREA_ERRORS, FUEL_ERRORS, LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
 import {
   AREAS_ALIASES,
   areasInput,
   choiceInput,
+  fuelRank,
   integersInput,
   listInput,
   offsetInput,
@@ -28,6 +29,7 @@ import {
 } from '@/mcp-server/tools/output-schemas.js';
 import { type Page, pageNotice, pageOf, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
+import { spanOver } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import { readCapacity } from '@/services/cache/reader.js';
@@ -50,7 +52,6 @@ const FIRST_YEAR = 2014;
 /** Registry records gone through in one go. */
 const RECORDS_PER_SLICE = 5000;
 const STATUSES = ['commissioned', 'decommissioned', 'cancelled', 'any'] as const;
-const FUEL_ORDER = new Map(FUELS.map(({ name }, i) => [name, i]));
 
 const rowSchema = z
   .object({
@@ -153,10 +154,7 @@ export const getInstalledCapacity = tool('eurogrid_get_installed_capacity', {
     // By unit the default is today, not the whole year.
     const periods =
       isByUnit && input.years === undefined ? [{ from: now, to: now + 1 }] : years.map(spanOfYear);
-    const window = {
-      from: Math.min(...periods.map(({ from }) => from)),
-      to: Math.max(...periods.map(({ to }) => to)),
-    };
+    const window = spanOver(periods);
     const dataset = isByUnit ? 'units' : 'installed_capacity';
     const use = isByUnit ? 'unit' : 'national';
     const named = resolveAreaInput(input.areas, { dataset, use, window });
@@ -255,7 +253,7 @@ function byFuel(
       );
       const wanted = inYear
         .filter(({ fuel }) => asked.fuels?.includes(fuel) ?? true)
-        .sort((a, b) => rankOf(a.fuel) - rankOf(b.fuel));
+        .sort((a, b) => fuelRank(a.fuel) - fuelRank(b.fuel));
       if (wanted.length === 0) without.set(year, [...(without.get(year) ?? []), code]);
       for (const { fuel, mw } of wanted) {
         const earlier = before.get(fuel) ?? null;
@@ -465,8 +463,8 @@ function unitRow(record: UnitRecord): Row {
       voltage_kv: record.voltageKv ?? undefined,
       location: record.location ?? undefined,
       status: record.status?.toLowerCase(),
-      valid_from: dateOf(record.validFrom),
-      valid_to: record.validTo === null ? undefined : dateOf(record.validTo),
+      valid_from: utcDate(record.validFrom),
+      valid_to: record.validTo === null ? undefined : utcDate(record.validTo),
     }),
   };
 }
@@ -494,14 +492,10 @@ function shownAreas(every: AreaResolution, totals: readonly Total[]): AreaResolu
   return { areas, notes: [], unresolved: [] };
 }
 
-const rankOf = (fuel: string): number => FUEL_ORDER.get(fuel) ?? FUEL_ORDER.size;
-
 const sumOf = (values: readonly number[]): number =>
   roundPower(values.reduce((sum, value) => sum + value, 0));
 
 const codeOf = (eic: Eic): string => areaByEic(eic)?.code ?? eic;
-
-const dateOf = (sec: number): string => new Date(sec * 1000).toISOString().slice(0, 10);
 
 const spanOfYear = (year: number): Span => ({
   from: Date.UTC(year, 0) / 1000,

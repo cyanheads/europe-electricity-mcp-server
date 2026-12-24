@@ -69,7 +69,7 @@ export function buildEnvelope({
       code: record.code,
       name: record.name,
       eic: record.eic,
-      area_type: areaType(record, use),
+      area_type: AREA_TYPES[typeReadAs(record, use)],
       time_zone: clockOf(record, use),
     })),
     unresolved: resolution.unresolved,
@@ -201,11 +201,11 @@ export function loadingNotice({ pending_files: files }: Envelope): string | unde
   return `Not loaded yet: ${files.join(', ')}. Until then the answer covers the loaded files only. Repeat the same call to continue; where notes says why a file failed, see to that first.`;
 }
 
-/** What an area with several types was read as: the zone for what is priced or filed per zone, else the country (R12). */
-function areaType({ types }: AreaRecord, use: AreaUse) {
+/** What an area with several types is read as: the zone for what is priced or filed per zone, else the country (R12). */
+export function typeReadAs({ types }: AreaRecord, use: AreaUse): AreaType {
   const order: readonly AreaType[] =
     use === 'national' || use === 'flow' ? ['CTY', 'BZN', 'CTA'] : ['BZN', 'CTY', 'CTA'];
-  return AREA_TYPES[order.find((type) => types.includes(type)) ?? 'CTA'];
+  return order.find((type) => types.includes(type)) ?? 'CTA';
 }
 
 /** What became of one file. */
@@ -260,6 +260,11 @@ function datasetsOf(files: readonly SettledFile[]): Envelope['source']['datasets
       duplicates_dropped: ready.reduce((sum, state) => sum + state.duplicates, 0),
     };
   });
+}
+
+/** The UTC date of a moment: `2026-12-24`. */
+export function utcDate(at: number): string {
+  return new Date(at * 1000).toISOString().slice(0, 10);
 }
 
 /** `2026-12-24T13:05:00Z` */

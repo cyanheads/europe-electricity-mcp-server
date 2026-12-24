@@ -6,7 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { tableInput, withCanvas } from '@/mcp-server/tools/dataframes.js';
+import { missingTableError, tableInput, withCanvas } from '@/mcp-server/tools/dataframes.js';
 import { notify } from '@/mcp-server/tools/envelope.js';
 import { noticeFields, noticeTrailer } from '@/mcp-server/tools/output-schemas.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
@@ -54,14 +54,7 @@ export const dataframeQuery = withCanvas(
     enrichment: noticeFields,
     enrichmentTrailer: noticeTrailer,
     errors: [
-      {
-        reason: 'missing_table',
-        code: JsonRpcErrorCode.NotFound,
-        thrownBy: 'service',
-        when: 'The SQL names a table that is not staged.',
-        recovery:
-          'Use the name in staged.table or registered_as of the call that made the table; if it expired, repeat that call with stage true or register_as.',
-      },
+      missingTableError('The SQL names a table that is not staged.'),
       {
         reason: 'invalid_sql',
         code: JsonRpcErrorCode.ValidationError,

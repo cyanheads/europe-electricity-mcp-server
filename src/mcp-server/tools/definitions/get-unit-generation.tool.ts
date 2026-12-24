@@ -6,7 +6,13 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
+import {
+  buildSeriesEnvelope,
+  loadingNotice,
+  notify,
+  point,
+  utcDate,
+} from '@/mcp-server/tools/envelope.js';
 import {
   LOAD_ERRORS,
   STAGING_ERRORS,
@@ -14,6 +20,7 @@ import {
   WINDOW_ERRORS,
 } from '@/mcp-server/tools/errors.js';
 import {
+  nameMisses,
   offsetInput,
   requiredListInput,
   resolutionInput,
@@ -32,7 +39,7 @@ import {
 import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
-import { isUnsettled, windowBounds } from '@/mcp-server/tools/windows.js';
+import { isUnsettled, spanOver, windowBounds } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
@@ -64,7 +71,6 @@ import { isPlantOnly, nameOf } from '@/services/units/match.js';
 import type { UnitIndex } from '@/services/units/registry.js';
 
 const DAY = 86_400;
-const HOUR = 3600;
 const MAX_DAYS = 92;
 const DEFAULT_DAYS = 7;
 const MAX_CANDIDATES = 25;
@@ -215,10 +221,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     const { ambiguous, units: named, unresolved } = registry;
     const isLoaded = registry.ensured.ready.length > 0;
     if (isLoaded && named.length === 0 && ambiguous.length === 0) {
-      const misses = unresolved.map(({ closest, input: name }) =>
-        closest.length > 0 ? `"${name}" (closest: ${closest.join(', ')})` : `"${name}"`,
-      );
-      throw ctx.fail('unit_not_found', `No plant or unit is called ${misses.join('; ')}.`, {
+      throw ctx.fail('unit_not_found', `No plant or unit is called ${nameMisses(unresolved)}.`, {
         unresolved,
       });
     }
@@ -242,10 +245,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     const zones = [...new Set(named.map(({ area }) => area.timeZone))];
     if (zones.length === 0) zones.push('UTC');
     const windows = new Map(zones.map((zone) => [zone, windowOf(zone)]));
-    const span = {
-      from: Math.min(...[...windows.values()].map(({ from }) => from)),
-      to: Math.max(...[...windows.values()].map(({ to }) => to)),
-    };
+    const span = spanOver([...windows.values()]);
     checkRequestSize(named, (span.to - span.from) / DAY, 'units');
 
     // While the registry itself is loading, the months can load beside it. Once it is there, no unit means nothing to read.
@@ -262,7 +262,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     }));
 
     const { left, units } = withoutRetired(found);
-    const pending = ensured.pending.length + ensured.failed.length > 0;
+    const pending = isUnsettled(ensured);
     const areas = new Map(units.map(({ area }) => [area.eic, area]));
     const whole = await buildSeriesEnvelope(ctx, {
       use: 'unit',
@@ -330,7 +330,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
 interface NamedUnit {
   area: AreaRecord;
   code: string;
-  /** The name it was asked for by. */
+  /** The first name it was asked for by. */
   input: string;
   name: string;
   record: UnitRecord;
@@ -551,8 +551,8 @@ function summaryOf(unit: UnitOutput): Summary | undefined {
     hours_at_zero: hoursAtZero(produced),
     registered: rated.map(({ mw, span: { from, to } }) => ({
       mw,
-      from: dateOf(from),
-      to: Number.isFinite(to) ? dateOf(to) : null,
+      from: utcDate(from),
+      to: Number.isFinite(to) ? utcDate(to) : null,
     })),
     ...(share !== undefined && { share_of_registered: share }),
     ...(consumptionMwh > 0 && { consumption_mwh: consumptionMwh }),
@@ -577,7 +577,7 @@ function shareOfRated(
     const at = start[i] ?? 0;
     const capacity = rated.findLast(({ span }) => span.from <= at && at < span.to)?.mw;
     if (capacity === undefined) continue;
-    const hours = ((minutes[i] ?? 0) * 60) / HOUR;
+    const hours = (minutes[i] ?? 0) / 60;
     energy += mw * hours;
     possible += capacity * hours;
   }
@@ -620,5 +620,3 @@ function rowsOf(unit: UnitOutput, to: Resolution): RowSource<Row> {
       ),
   };
 }
-
-const dateOf = (sec: number): string => new Date(sec * 1000).toISOString().slice(0, 10);

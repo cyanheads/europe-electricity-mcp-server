@@ -36,15 +36,19 @@ const FILED_MONTHLY: ReadonlySet<DatasetId> = new Set([
   'transmission_outages',
 ]);
 
+/** Whether a file's period lies in what its dataset covers. */
+const isCovered = ({ dataset, period }: FileKey): boolean =>
+  period >= DATASETS[dataset].firstPeriod;
+
 /** Whether a file that isn't there should be: its month has begun and lies in what the dataset covers. */
-export function isMissing({ dataset, period }: FileKey, now: number): boolean {
+function isMissing(file: FileKey, now: number): boolean {
   const month = new Date(now * 1000).toISOString().slice(0, 7);
-  return FILED_MONTHLY.has(dataset) && period >= DATASETS[dataset].firstPeriod && period <= month;
+  return FILED_MONTHLY.has(file.dataset) && isCovered(file) && file.period <= month;
 }
 
 /** For `notes`: which of the files that aren't there should be, and for which months nothing was filed. */
 export function absentNotes(absent: readonly FileKey[], now: number): string[] {
-  const covered = absent.filter(({ dataset, period }) => period >= DATASETS[dataset].firstPeriod);
+  const covered = absent.filter(isCovered);
   return [...Map.groupBy(covered, ({ dataset }) => dataset)].flatMap(([dataset, files]) => {
     const { title } = DATASETS[dataset];
     const [missing, empty] = [true, false].map((test) =>
@@ -68,7 +72,7 @@ export function outcomeOf(
   absent: readonly FileKey[],
   now: number,
 ): Outcome {
-  const early = files.filter(({ dataset, period }) => period < DATASETS[dataset].firstPeriod);
+  const early = files.filter((file) => !isCovered(file));
   if (early.length === files.length) return 'not_reported';
   const missing = absent.filter((file) => isMissing(file, now));
   if (early.length + missing.length === 0) return 'complete';

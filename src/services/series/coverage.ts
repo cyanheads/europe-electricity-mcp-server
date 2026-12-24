@@ -12,7 +12,6 @@ import type {
   DatasetId,
   FileKey,
   Outcome,
-  Span,
   Timeline,
 } from '@/services/types.js';
 
@@ -107,7 +106,7 @@ function gapsOf(
   t: Timeline,
   stateOf: (start: number, minutes: number) => CoverageEntry['gaps'][number]['state'],
 ): CoverageEntry['gaps'] {
-  const gaps: { span: Span; state: 'missing' | 'not_yet_published' }[] = [];
+  const gaps: CoverageEntry['gaps'] = [];
   for (const [i, value] of t.value.entries()) {
     if (!Number.isNaN(value)) continue;
     const from = t.start[i] as number;

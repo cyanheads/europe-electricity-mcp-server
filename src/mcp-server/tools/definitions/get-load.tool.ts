@@ -38,7 +38,10 @@ import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
 import {
   type AreaWindow,
   type AreaWindows,
+  clipSpan,
+  isUnsettled,
   resolveAreaWindows,
+  spanOver,
   windowBounds,
 } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
@@ -268,7 +271,7 @@ async function measuredLoad(ctx: Context, input: Input): Promise<LoadAnswer> {
     ),
   }));
 
-  const pending = ensured.pending.length + ensured.failed.length > 0;
+  const pending = isUnsettled(ensured);
   const now = getServices().now();
   const answers = await eachSlice(areas, ctx.signal, (area) => {
     const { record, zone } = area.window;
@@ -419,7 +422,7 @@ async function forecastRanges(
     }),
   }));
 
-  const pending = ensured.pending.length + ensured.failed.length > 0;
+  const pending = isUnsettled(ensured);
   return {
     envelope: await buildSeriesEnvelope(ctx, {
       ...call,
@@ -489,23 +492,15 @@ async function rangeWindows(
   };
   const zones = [...new Set(named.areas.map(({ record }) => record.timeZone))];
   const windows = zones.map(windowOf);
-  const span = {
-    from: Math.min(...windows.map(({ from }) => from)),
-    to: Math.max(...windows.map(({ to }) => to)),
-  };
+  const span = spanOver(windows);
   const resolution = resolveAreaInput(input.areas, { ...what, window: span });
   return {
-    areas: resolution.areas.map(({ input: name, record, span: valid }) => {
-      const whole = windowOf(record.timeZone);
-      const from = Math.max(whole.from, valid?.from ?? whole.from);
-      const to = Math.min(whole.to, valid?.to ?? whole.to);
-      return {
-        input: name,
-        record,
-        zone: record.timeZone,
-        span: from < to ? { from, to } : whole,
-      };
-    }),
+    areas: resolution.areas.map(({ input: name, record, span: valid }) => ({
+      input: name,
+      record,
+      zone: record.timeZone,
+      span: clipSpan(windowOf(record.timeZone), valid),
+    })),
     defaulted,
     resolution,
     searched: last ? [last.ensured] : [],

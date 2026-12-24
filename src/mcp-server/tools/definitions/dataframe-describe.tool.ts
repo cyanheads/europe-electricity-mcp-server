@@ -5,7 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { tableInput, withCanvas } from '@/mcp-server/tools/dataframes.js';
+import { missingTableError, tableInput, withCanvas } from '@/mcp-server/tools/dataframes.js';
 import { notify } from '@/mcp-server/tools/envelope.js';
 import { noticeFields, noticeTrailer } from '@/mcp-server/tools/output-schemas.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
@@ -53,14 +53,7 @@ export const dataframeDescribe = withCanvas(
     enrichment: noticeFields,
     enrichmentTrailer: noticeTrailer,
     errors: [
-      {
-        reason: 'missing_table',
-        code: JsonRpcErrorCode.NotFound,
-        thrownBy: 'service',
-        when: 'No table with that name is staged.',
-        recovery:
-          'Use the name in staged.table or registered_as of the call that made the table; if it expired, repeat that call with stage true or register_as.',
-      },
+      missingTableError('No table with that name is staged.'),
       {
         reason: 'listing_unavailable',
         code: JsonRpcErrorCode.Forbidden,

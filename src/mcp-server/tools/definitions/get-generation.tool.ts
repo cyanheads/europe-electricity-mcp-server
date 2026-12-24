@@ -5,7 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import type { ColumnType } from '@cyanheads/mcp-ts-core/canvas';
-import { COAL_AND_GAS, FUELS, resolveFuels } from '@/data/fuels.js';
+import { COAL_AND_GAS, resolveFuels } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
 import {
@@ -19,6 +19,7 @@ import {
 import {
   AREAS_ALIASES,
   choiceInput,
+  fuelRank,
   listInput,
   offsetInput,
   requiredAreasInput,
@@ -39,7 +40,7 @@ import {
 import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, type StagedColumn, stageWindow } from '@/mcp-server/tools/staging.js';
-import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
+import { type AreaWindow, isUnsettled, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import type { SeriesColumn } from '@/services/cache/cache-db.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
@@ -238,7 +239,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
     });
 
     const isShown = ({ fuel }: FuelSeries) => wanted === undefined || wanted.includes(fuel);
-    const pending = ensured.pending.length + ensured.failed.length > 0;
+    const pending = isUnsettled(ensured);
     const coverage = await eachSlice(
       results,
       ctx.signal,
@@ -400,13 +401,9 @@ async function readArea(
   };
 }
 
-/** The order of `FUELS`, then fuels this version doesn't know. */
+/** The order of `FUELS`, then fuels this version doesn't know, by name. */
 function inFuelOrder([a]: [string, unknown], [b]: [string, unknown]): number {
-  const rank = (name: string) => {
-    const index = FUELS.findIndex((fuel) => fuel.name === name);
-    return index < 0 ? FUELS.length : index;
-  };
-  return rank(a) - rank(b) || a.localeCompare(b);
+  return fuelRank(a) - fuelRank(b) || a.localeCompare(b);
 }
 
 /** Adds up what is published in each interval. A fuel without a value there is left out, not counted as 0. */

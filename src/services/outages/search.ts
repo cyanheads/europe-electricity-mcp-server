@@ -8,7 +8,7 @@ import { areaByEic } from '@/services/areas/resolve.js';
 import { readVersions } from '@/services/cache/reader.js';
 import type { ReadSlice } from '@/services/cache/serve-call.js';
 import type { EndFinder } from '@/services/outages/ends.js';
-import { foldCopies } from '@/services/outages/fold.js';
+import { assetOf, foldCopies } from '@/services/outages/fold.js';
 import { isElsewhere, type Match, measure } from '@/services/outages/match.js';
 import { mergeMonths, mergeVersions } from '@/services/outages/merge.js';
 import { readMonth } from '@/services/outages/months.js';
@@ -72,7 +72,7 @@ export async function findOutages(
   );
   const byId = new Map(merged.map((notice) => [notice.instance, notice]));
   // A notice and its copy name the same asset, so assets can be worked through in turn.
-  const byAsset = Map.groupBy(merged, ({ assetCodes, assetNames }) => assetCodes ?? assetNames);
+  const byAsset = Map.groupBy(merged, assetOf);
   const measured = await eachSlice(chunksOf(byAsset.values(), NOTICES_PER_SLICE), signal, (chunk) =>
     foldCopies(chunk).flatMap((notice): Match[] => {
       const end = endOf(notice, byId);

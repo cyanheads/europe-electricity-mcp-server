@@ -7,7 +7,7 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
-import { LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
+import { AREA_ERRORS, LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
 import {
   AREA_ALIASES,
   areaInput,
@@ -308,14 +308,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
   enrichment: noticeFields,
   enrichmentTrailer: noticeTrailer,
   errors: [
-    {
-      reason: 'area_not_found',
-      code: JsonRpcErrorCode.NotFound,
-      thrownBy: 'service',
-      when: 'The given area matched nothing.',
-      recovery:
-        'Call eurogrid_list_reference with topic "areas" and part of the name as filter, then pass a returned code.',
-    },
+    { ...AREA_ERRORS[0], when: 'The given area matched nothing.' },
     {
       reason: 'several_zones',
       code: JsonRpcErrorCode.ValidationError,

@@ -254,15 +254,27 @@ export function resolveAreaInput(
 ): AreaResolution {
   const resolution = resolveAreas(inputs, opts);
   if (resolution.areas.length === 0 && resolution.unresolved.length > 0) {
-    const misses = resolution.unresolved.map(({ closest, input }) =>
-      closest.length > 0 ? `"${input}" (closest: ${closest.join(', ')})` : `"${input}"`,
-    );
-    throw notFound(`No area matches ${misses.join('; ')}.`, {
+    throw notFound(`No area matches ${nameMisses(resolution.unresolved)}.`, {
       reason: 'area_not_found',
       unresolved: resolution.unresolved,
     });
   }
   return resolution;
+}
+
+/** The names that matched nothing, each with its near names, for the message that says so. */
+export function nameMisses(unresolved: AreaResolution['unresolved']): string {
+  return unresolved
+    .map(({ closest, input }) =>
+      closest.length > 0 ? `"${input}" (closest: ${closest.join(', ')})` : `"${input}"`,
+    )
+    .join('; ');
+}
+
+/** Where a fuel stands in the order of `FUELS`; one this version doesn't know comes after them all. */
+export function fuelRank(name: string): number {
+  const index = FUELS.findIndex((fuel) => fuel.name === name);
+  return index < 0 ? FUELS.length : index;
 }
 
 /** The fuels that the names in a `listInput()` stand for, or undefined for all. Fails as `fuel_not_found` when a name is neither. */
