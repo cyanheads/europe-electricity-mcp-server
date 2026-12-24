@@ -14,6 +14,10 @@ const WORD_FOR_UNIT = /^(?:unit|block|blok|reactor)$/;
 /** The words that tell units of one plant apart: `1`, `2B`, `C`, `G21`, `IV`. */
 const UNIT_NUMBER = /^(?:\d+\p{L}?|\p{L}\d*|[ivx]+)$/u;
 
+/** From 1 on. */
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const NUMERAL = /(?<![\p{L}\p{N}])(?:\d{1,2}|[ivx]{1,4})(?![\p{L}\p{N}])/giu;
+
 /** Letters that operators also write as two: `Völklingen` is filed as `Voelklingen`. */
 const TWO_LETTERS: ReadonlyMap<string, string> = new Map([
   ['ä', 'ae'],
@@ -44,6 +48,9 @@ type Match = ReturnType<UnitMatcher['match']>;
  * and stands for the plants when there are none, or when those belong to several. Units come as `newestOf()` gives them. A
  * record for a plant without units stands for the plant's units where it has any. When units belong to several plants the
  * answer is ambiguous, but plants that never list a unit, or only cancelled ones, give way to the others: they have no output.
+ *
+ * What finds nothing is looked for again with its Roman numerals as figures and its figures as Roman numerals: `ALMARAZ 1` is
+ * also written "Almaraz I". That comes first where only the other way is a whole name, since "I" can be a letter as well.
  */
 export function unitMatcher(
   records: readonly UnitRecord[],
@@ -90,7 +97,17 @@ export function unitMatcher(
         .values()
         .map((test) => new Set(some.filter(test).flatMap(({ record }) => codesOf(record)))),
     );
-  const match: UnitMatcher['match'] = (input) => matchAmong(spellings, input);
+  const isWhole = (input: string) =>
+    testsFor(input)
+      .slice(0, WHOLE_NAME_TESTS)
+      .some((test) => spellings.some(test));
+  const match: UnitMatcher['match'] = (input) => {
+    const other = withOtherNumerals(input);
+    if (other === input) return matchAmong(spellings, input);
+    const isOtherFirst = !isWhole(input) && isWhole(other);
+    const found = matchAmong(spellings, isOtherFirst ? other : input);
+    return found.kind === 'none' ? matchAmong(spellings, isOtherFirst ? input : other) : found;
+  };
 
   // Plants that share a word with the input. Then, since Italy's registry drops the vowels, plants with its consonants.
   let byOpening: ReadonlyMap<string, { spelling: Spelling }[]> | undefined;
@@ -120,6 +137,17 @@ export function unitMatcher(
 
   return { closest, match };
 }
+
+/** "Almaraz I" as "Almaraz 1", and "Gode Wind 1" as "Gode Wind I". */
+function withOtherNumerals(input: string): string {
+  return input.replace(NUMERAL, (numeral) => {
+    const at = ROMAN_NUMERALS.indexOf(numeral.toUpperCase());
+    return at === -1 ? (ROMAN_NUMERALS[Number(numeral) - 1] ?? numeral) : String(at + 1);
+  });
+}
+
+/** How many of `testsFor()` are for a code or a whole name. */
+const WHOLE_NAME_TESTS = 4;
 
 /** The ways to look for a name, in the order they are tried. The first two are by code. */
 function testsFor(input: string): ((spelling: Spelling) => boolean)[] {
@@ -231,8 +259,9 @@ function filterFor(ofInput: readonly string[]): (words: readonly string[]) => bo
     for (let i = from; i < words.length && text.length <= key.length; i++) text += words[i];
     return startsWith(text, key, asked.at(-1));
   };
+  const distinct = [...new Set(asked)];
   return (words) =>
-    asked.every((word) => words.some((each) => startsWith(each, word))) ||
+    distinct.every((word) => words.some((each) => startsWith(each, word))) ||
     words.some((_, i) => runsOn(words, i));
 }
 

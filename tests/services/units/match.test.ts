@@ -202,6 +202,33 @@ describe('match', () => {
     expect(find(records, input)).toEqual(['units', unitName]);
   });
 
+  it.each([
+    ['Almaraz I', 'ALMARAZ 1'],
+    ['Almaraz unit II', 'ALMARAZ 2'],
+    ['Dimitrios 5', 'AGIOS DIMITRIOS V'],
+    ['Riffgrund 2', 'Riffgrund II'],
+    // Its plant is filed as `CASTEJO2 I`, and the other one is the unit with that number.
+    ['Castejon I', 'CASTEJON 1'],
+    // A letter of another plant's unit, where a plant has the number.
+    ['Borssele I', 'Borssele 1'],
+    // As written, where that finds something.
+    ['Coo I', 'COO 4 T'],
+    ['Coo 1', 'COO 1 T'],
+  ])('reads "%s" in Roman numerals and in figures', (input, unitName) => {
+    const records = [
+      ...[1, 2].map((n) => unit(`ALMARAZ ${n}`, `ALMARAZ ${n}`)),
+      ...['IV', 'V'].map((n) => unit(`AGIOS DIMITRIOS ${n}`, 'AGIOS DIMITRIOS')),
+      ...['I', 'II', 'III'].map((n) => unit(`Riffgrund ${n}`, `Riffgrund ${n}`)),
+      unit('CASTEJON 1', 'CASTEJO1 H'),
+      unit('CASTEJON 2', 'CASTEJO2 I'),
+      unit('Borssele 1', 'Borssele 1', { plantCode: 'B1', unitCode: 'B1' }),
+      unit('Blauwwind String I', 'Borssele Windfarm III and IV'),
+      unit('COO 4 T', 'COO I T'),
+      unit('COO 1 T', 'COO T'),
+    ];
+    expect(find(records, input)).toEqual(['units', unitName]);
+  });
+
   it('does not take "unit", "block" or "reactor" for a plant, nor a number after one for any plant', () => {
     const records = [unit('Nord 3', 'Nord'), unit('Block 3', 'Kaskade')];
     expect(find(records, 'unit 3')).toBe('none');
