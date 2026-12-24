@@ -67,8 +67,20 @@ describe('a window with both bounds', () => {
       '2026-12-21T23:00Z',
       '2026-12-23T23:00Z',
     ],
+    // The clock stands at 10:20:30.
+    ['the time up to now', 'today', 'Now', '2026-12-22T23:00Z', '2026-12-23T10:21Z'],
+    ['the current minute', 'now', 'now', '2026-12-23T10:20Z', '2026-12-23T10:21Z'],
+    ['the time from now', 'now', 'tomorrow', '2026-12-23T10:20Z', '2026-12-24T23:00Z'],
   ])('reads %s', (_, from, to, start, end) => {
     expect(readIso({ from, to })).toEqual([start, end]);
+  });
+
+  it('reads now as the whole minute also when one has just begun', () => {
+    const now = sec('2026-12-23T10:20Z');
+    expect(readIso({ from: 'now', to: 'now' }, { now })).toEqual([
+      '2026-12-23T10:20Z',
+      '2026-12-23T10:21Z',
+    ]);
   });
 
   it.each([
@@ -172,7 +184,7 @@ describe('a bound that cannot be read', () => {
     expect(reason).toBe('invalid_window');
     expect(message).toContain(`from is "${from}"`);
     expect(message).toContain(
-      'a date (2026-07-07), a month (2026-07), a timestamp (2026-07-07T13:00+02:00), today, yesterday or tomorrow',
+      'a date (2026-07-07), a month (2026-07), a timestamp (2026-07-07T13:00+02:00), today, yesterday, tomorrow or now',
     );
   });
 
@@ -183,6 +195,14 @@ describe('a bound that cannot be read', () => {
     const { message, reason } = failure(asked);
     expect(reason).toBe('invalid_window');
     expect(message).toContain(`from is ${asked.from} and to is ${asked.to}`);
+  });
+
+  it('says how to read one moment when both ends are the same', () => {
+    const moment = '2026-07-07T13:00Z';
+    expect(failure({ from: moment, to: moment }).hint).toBe(
+      'For the interval at one moment, pass that moment as from and one 15 minutes or an hour later as to.',
+    );
+    expect(failure({ from: '2026-07-08', to: '2026-07-07' }).hint).toBe('');
   });
 });
 

@@ -607,6 +607,8 @@ describe('a search', () => {
     it.each<[string, Record<string, unknown>]>([
       ['on one day', DAY24],
       ['at one moment', NOW],
+      ['now, by the word for it', { from: 'now', to: 'now' }],
+      ['now in mixed case', { from: 'NOW', to: 'now' }],
       ['where no loss is known', { areas: ['NL'], from: '2026-12-23', to: '2026-12-24' }],
       ['for borders', { kind: 'transmission', from: '2026-12-23', to: '2026-12-24' }],
       // Its days would all read 0.
@@ -615,6 +617,10 @@ describe('a search', () => {
       const { data } = await search({ areas: ['DE'], ...args });
       expect(data.totals.notices).toBeGreaterThan(0);
       expect(data.totals).not.toHaveProperty('by_day');
+      if (args.from === 'NOW') {
+        expect(data.window.from).toBe(data.window.to);
+        expect(data.rows[0]).not.toHaveProperty('unavailable_mwh');
+      }
     });
 
     it('is not broken down before every file is loaded', async () => {

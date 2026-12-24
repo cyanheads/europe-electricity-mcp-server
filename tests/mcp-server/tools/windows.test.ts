@@ -73,6 +73,11 @@ describe('a window', () => {
       { from: '2026-12-23T10:00+01:00', to: '2026-12-23T12:00+01:00' },
     ],
     [{}, { from: '2026-12-23T06:00:00+01:00', to: '2026-12-24T06:00:00+01:00' }],
+    [
+      { from: 'yesterday', to: 'now' },
+      // The minute that has begun is in it.
+      { from: '2026-12-23', to: '2026-12-24T06:01:00+01:00' },
+    ],
   ])('comes back in a form that reads as the same window: %j', async (sent, window) => {
     const first = await tools.call(getLoad, { areas: ['FR'], ...sent });
     expect(first.data.window).toEqual(window);

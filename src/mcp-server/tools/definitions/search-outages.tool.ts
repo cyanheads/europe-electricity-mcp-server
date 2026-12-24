@@ -66,7 +66,7 @@ import { findOutages } from '@/services/outages/search.js';
 import { energyLost, outageTotalsInSlices, withMemory } from '@/services/outages/totals.js';
 import { roundPower } from '@/services/rounding.js';
 import { chunksOf, eachSlice } from '@/services/series/slices.js';
-import { monthsOf, parseWindow } from '@/services/time/window.js';
+import { isNow, monthsOf, parseWindow } from '@/services/time/window.js';
 import { formatLocal } from '@/services/time/zones.js';
 import type {
   AreaResolution,
@@ -211,7 +211,7 @@ type Row = z.infer<typeof rowSchema>;
 export const searchOutages = tool('eurogrid_search_outages', {
   title: 'eurogrid_search_outages',
   description:
-    "Find planned and forced outages of power plants, interconnectors and offshore grid links: how much capacity is unavailable, why, and the expected end. Defaults to what is out right now. For plants it also totals the capacity out by fuel and unit, counting overlapping notices once, and over a window the energy lost, also by day. Filter by area, fuel, asset name, or words in the operator's reason and comment. Covers changes of 100 MW or more. For what a plant actually produced use eurogrid_get_unit_generation.",
+    "Find planned and forced outages of power plants, interconnectors and offshore grid links: how much capacity is unavailable, why, and the expected end. Defaults to what is out right now. For plants it also totals the capacity out by fuel and unit, counting overlapping notices once, and over a window the energy lost, also by day. Filter by area, fuel, asset name, or words in the operator's reason and comment. Operators file changes from 100 MW as a rule, so smaller ones can be missing. For what a plant actually produced use eurogrid_get_unit_generation.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     kind: choiceInput(
@@ -595,11 +595,15 @@ function scopeOf(input: Input, dataset: DatasetId, now: number): Scope {
 /** What was asked for in one area's clock. Without bounds, and for two equal timestamps, it is one moment: `from` equals `to`. */
 function readWindow({ from, to }: SentWindow, zone: string, now: number): Span {
   const opts = { zone, now, maxDays: MAX_DAYS, newestEnd: null };
-  if (from !== undefined && from === to && /\d:\d/.test(from)) {
-    const at = parseWindow({ to }, opts)?.to ?? now;
-    return { from: at, to: at };
+  const thisMoment = { from: now, to: now };
+  if (from !== undefined && to !== undefined) {
+    if (isNow(from) && isNow(to)) return thisMoment;
+    if (from === to) {
+      const at = /\d:\d/.test(from) ? parseWindow({ to }, opts)?.to : undefined;
+      if (at !== undefined) return { from: at, to: at };
+    }
   }
-  return parseWindow({ from, to }, opts) ?? { from: now, to: now };
+  return parseWindow({ from, to }, opts) ?? thisMoment;
 }
 
 /** A moment has no length, but files and rows are looked up by what they overlap. */

@@ -13,7 +13,7 @@ import type { EnsureResult } from '@/services/cache/loader.js';
 import type { SeriesQuery } from '@/services/cache/reader.js';
 import { newestPublished } from '@/services/cache/serve-call.js';
 import { dueAt } from '@/services/time/due.js';
-import { parseWindow } from '@/services/time/window.js';
+import { isNow, parseWindow } from '@/services/time/window.js';
 import { bucketEnd, formatLocal, startOfDay } from '@/services/time/zones.js';
 import type { AreaRecord, AreaResolution, AreaUse, Span } from '@/services/types.js';
 
@@ -56,9 +56,9 @@ export interface AreaWindows {
 /**
  * Reads a tool's `areas`, `from` and `to` together, each area in its own clock. Without `to` it first looks up the newest
  * published interval, which can load the current files. `newest` is the series that decides it; `defaultWindow` gets the
- * latest end that half the areas have reached, or the current time when nothing recent is published. Areas are clipped to when they publish its dataset, unless
- * `ignorePublished` is set: those dates describe the main auction, and a second one can have others (R9). Fails as `area_not_found`, `invalid_window` or
- * `window_too_long`.
+ * latest end that half the areas have reached, or the current time when nothing recent is published. Areas are clipped to
+ * when they publish its dataset, unless `ignorePublished` is set: those dates describe the main auction, and a second one can
+ * have others (R9). Fails as `area_not_found`, `invalid_window` or `window_too_long`.
  */
 export async function resolveAreaWindows<D extends SeriesDataset>(
   ctx: Context,
@@ -177,8 +177,8 @@ function isOverdue(
 
 /**
  * The window to return, in a form that reads back as the same window: a date, month or timestamp as it was sent, "today"
- * as its date, and a bound left out as a date where it is the midnight of one date in every zone, else as a timestamp in
- * the first. `windows` has the window by zone.
+ * as its date, "now" as a timestamp, and a bound left out as a date where it is the midnight of one date in every zone, else
+ * as a timestamp in the first. `windows` has the window by zone.
  */
 export function windowBounds(
   sent: SentWindow,
@@ -195,7 +195,8 @@ export function windowBounds(
     const isDate =
       new Set(shown.map((time) => time.slice(0, 19))).size === 1 &&
       shown[0]?.slice(11, 19) === '00:00:00';
-    return text !== undefined || isDate ? day : (shown[0] ?? '');
+    const isDay = text === undefined ? isDate : !isNow(text);
+    return isDay ? day : (shown[0] ?? '');
   };
   return { from: bound('from'), to: bound('to') };
 }

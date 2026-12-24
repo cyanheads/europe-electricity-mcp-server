@@ -40,7 +40,15 @@ export function parseWindow(
   if (window.from >= window.to) {
     throw validationError(
       `The window has to start before it ends, but from is ${input.from} and to is ${input.to}.`,
-      { reason: 'invalid_window' },
+      {
+        reason: 'invalid_window',
+        // Both name the same moment. A day and the day before it also end where they start, but name two.
+        ...(first?.to === last?.from && {
+          recovery: {
+            hint: 'For the interval at one moment, pass that moment as from and one 15 minutes or an hour later as to.',
+          },
+        }),
+      },
     );
   }
   checkLength(window, opts);
@@ -58,6 +66,11 @@ export function monthsOf(span: Span): string[] {
   }
 }
 
+/** Whether a bound is the word for the current time. */
+export function isNow(text: string): boolean {
+  return text.toLowerCase() === 'now';
+}
+
 /** What one bound names: a whole day or month, or a moment, whose `from` and `to` are the same. */
 function readBound(
   name: 'from' | 'to',
@@ -67,6 +80,12 @@ function readBound(
   const invalid = (problem: string) =>
     validationError(`${name} is "${text}", ${problem}.`, { reason: 'invalid_window' });
   const value = text.trim();
+  if (isNow(value)) {
+    // The current minute is inside the window, whichever end it is.
+    const minute = Math.floor(now / 60) * 60;
+    const moment = name === 'to' ? minute + 60 : minute;
+    return { from: moment, to: moment };
+  }
 
   const relative = RELATIVE_DAYS.get(value.toLowerCase());
   if (relative !== undefined) {
@@ -86,7 +105,7 @@ function readBound(
   const timestamp = TIMESTAMP.exec(value);
   if (!timestamp) {
     throw invalid(
-      "which isn't a date (2026-07-07), a month (2026-07), a timestamp (2026-07-07T13:00+02:00), today, yesterday or tomorrow",
+      "which isn't a date (2026-07-07), a month (2026-07), a timestamp (2026-07-07T13:00+02:00), today, yesterday, tomorrow or now",
     );
   }
   const [, day = '', time = '', seconds = '0', utc, sign, hours = '0', minutes = '0'] = timestamp;
