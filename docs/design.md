@@ -47,6 +47,7 @@ A cap is the number of rows that come to about 1 MB of JSON, measured on real an
 | Why were German prices negative last Tuesday, and were they? | `get_price_drivers {area: "Germany", date: "2026-12-22"}`: `price.negative.intervals` is 0 when they weren't, beside `last_negative_day` |
 | Cheapest and dearest zones yesterday | `get_prices {from: "yesterday", to: "yesterday", limit: 0}`: `summary` is sorted by mean |
 | Spain's solar share last month, hour by hour | `get_generation {areas: ["Spain"], fuels: ["solar"], from: "2026-11", to: "2026-11", limit: 720}`: `share` on each row |
+| Which country's power is greenest now? | `get_generation {limit: 0}`: `summary` is sorted by renewable share over the last 24 published hours, and `renewable.latest` has the share to give for now |
 | Is France exporting now, and to whom? | `get_flows {area: "France"}`: `latest`, then `borders[].newest` |
 | French reactors offline, how much, until when | `search_outages {areas: ["France"], fuels: ["nuclear"]}`: `totals`, then `expected_end`. For the energy lost to one cause, add `text: "environmental"` and dates: `unavailable_mwh`, and `totals.by_day` for the worst days |
 | Did a Norway–Germany cable outage move prices in southern Norway? | `search_outages {kind: "transmission", areas: ["NO2"], counterpart: "Germany", from: "2026-07", to: "2026-07"}`: a dead cable sorts first (T16). Then `get_prices {areas: ["NO2", "DE-LU"], from: "2026-07-18", to: "2026-07-20"}` |
@@ -61,9 +62,9 @@ A cap is the number of rows that come to about 1 MB of JSON, measured on real an
 ### Inputs
 
 - **Forgiving where the reading is clear.** A blank string counts as left out. A list can be one string with commas. Choices match in any case, with or without spaces, hyphens and underscores, and a number or boolean can come as text. Each tool also takes the names its arguments have elsewhere, such as `country`, `zone`, `start`, `end`, `fuel` and `plant`. A `date` alone is that one day.
-- **Dates** are whole days in the tool's clock (R4), read once per area, so areas in different time zones each start at their own midnight. `from` and `to` take a date, a month, "today", "yesterday", "tomorrow", or a timestamp. A date or month as `to` is included whole.
-- **`window`** returns the bounds as read: a date, month or timestamp as given, "today" as its date, and a bound that was left out as its date or as a timestamp with offset. Passing it back unchanged pages a defaulted window.
-- **`resolution`** sets the row size only. Summaries always use published intervals.
+- **Dates** are whole days in the tool's clock (R4), read once per area, so areas in different time zones each start at their own midnight. `from` and `to` take a date, a month, "today", "yesterday", "tomorrow", "now", or a timestamp. A date or month as `to` is included whole. "now" is the current minute, which is inside the window whichever bound it is.
+- **`window`** returns the bounds as read: a date, month or timestamp as given, "today" as its date, "now" as a timestamp, and a bound that was left out as its date or as a timestamp with offset. Passing it back unchanged pages a defaulted window.
+- **`resolution`** sets the row size only. Summaries always use published intervals. Rows of a day, week or month also carry energy (`output_mwh`, `energy_mwh`, `net_mwh`, `export_mwh`, `import_mwh`), and price rows `negative_hours`, over the intervals with a value. Hours compare between zones and years; counts of intervals don't, since their length differs.
 - **`limit`** has no `maximum` in the schema. A larger value gets the cap, and `notice` gives both numbers. With `EUROGRID_CLAMP_LIMITS=false` the schema states the cap and a larger value fails.
 
 ### Answers
@@ -117,22 +118,26 @@ What a tool does beyond its schema. "Reads" names the [datasets](#datasets).
 
 - Shares divide by the summed output of every fuel the area reports, whatever `fuels` asks for. A note says that this can differ from the area's true net generation, and another names a fuel that lacks intervals the others have, since every share of that time leaves it out.
 - With the forecast source, summary and coverage use the day-ahead value and there are no shares.
+- Without `areas`, every country comes back, the highest renewable share first, or with `fuels` the highest share of those. With neither, `summary` has each country's totals without its fuels, and `notice` says how to get them.
+- `renewable.latest` is the share in the newest interval that has every fuel reported in the 24 hours before it. An area's fuels don't arrive together, so a share at `newest` itself can count some of them only. Batteries and pumped storage don't hold it up: many areas leave them blank while they are idle.
 
 **`get_load`** reads `load` and `load_forecast`, or `load_forecast_long`.
 
 - `error_mw` is load minus forecast. Forecast errors are over the intervals that have both.
 - The longer horizons return the published range per day or week, whichever the area files. Without dates they start today and run to the last day any area has a range for.
 
-**`get_flows`** reads `flows`, or `schedules` and `net_positions`.
+**`get_flows`** reads `flows`, or `schedules` and `net_positions` (and `offered_capacity` as optional side data for `scheduled_day_ahead` by border).
 
 - Partners follow R12. `coverage` has one entry per border, with the counterpart's code as `area`.
 - `net_position` is the published one for a scheduled basis, where there is one, and the sum of the borders otherwise; `method` says which.
 - An interval with one direction unpublished has no net flow, and a border that publishes one direction only has none at all: the other direction isn't zero. A note names it.
 - Figures over all borders leave out an interval that any border hasn't reported, and a note counts them. Intervals that no border has published yet aren't counted; when that is the whole window, a note says so instead. A border that starts publishing inside the window counts from its first day with values.
+- With `basis: "scheduled_day_ahead"` and `counterpart !== "total"`, once required schedule files are settled and borders exist, `offered_capacity` loads in a separate optional pass behind required downloads and worker jobs (at most 1 concurrent slot). Ready files are credited in `source.datasets`; pending, failed, or absent files leave offered fields out with a note and never alter `coverage`, `pending_files`, `outcome`, `may_explain`, `total_rows`, or `stage: true`.
+- Offered capacity matches exact `(OutAreaCode, InAreaCode)` EIC pairs only (never summed or substituted across zones, cables, or virtual areas), regridded onto each border's schedule grid. Border rows and staged tables add `offered_export_mw` and `offered_import_mw` (unrounded at `native`, time-weighted mean rounded with `roundPower` at coarser resolutions; `0` shown as `0`). `borders[]` adds duration-weighted `hours_export_compared`, `hours_export_at_offer`, `hours_export_above_offer` and the matching `hours_import_*` fields over intervals with a schedule and offer > 0 (unrounded comparisons; direction omitted when compared is 0). Missing-border notes name absent borders without claiming a cause, advising a price zone for `DE`, `NO`, `DK`, and `SE` and `"Italy"` for `IT-NORTH` and `IT-SOUTH`.
 
 **`search_outages`** reads `generation_outages` and `units`; both transmission files; or `offshore_grid_outages`. R14 to R17 decide what counts.
 
-- "Now" is an instant inside a segment, and so are equal `from` and `to` timestamps, which is what the next page of "now" passes.
+- "Now" is an instant inside a segment, and so are "now" as both bounds and equal `from` and `to` timestamps, which is what the next page of "now" passes.
 - `asset` finds units and plants as R19 does, then notices whose asset name or code matches.
 - With a filter, a note says that totals cover the matching notices only: a unit also out for another reason at the time counts in full.
 - For borders with a transfer capacity, a note says that a row is one direction, from `area` to `counterpart`.
@@ -144,7 +149,7 @@ What a tool does beyond its schema. "Reads" names the [datasets](#datasets).
 
 - `status` is the least final one in a coarser row. Notes name the areas whose prices are final while the volume isn't, those that file zeros for a price that wasn't set, and those whose deficit price lies below the surplus price most of the time, where the payment rule can't be relied on.
 
-**`get_installed_capacity`** reads `installed_capacity` or `units`. `unit` or `status` without `by` is answered by unit, and a note says so. With `fuels`, a note names the years and areas that have other fuels but none of those.
+**`get_installed_capacity`** reads `installed_capacity` or `units`. `unit` or `status` without `by` is answered by unit, and a note says so. With `fuels`, a note names the years and areas that have other fuels but none of those. A year in which an area lacks a fuel that had capacity the year before is `partial`, and a note names the fuel and its MW: some areas file a year in parts, and the platform doesn't tell a closed fuel from one not filed yet.
 
 **`get_unit_generation`** reads `unit_generation` and `units`.
 
@@ -155,7 +160,7 @@ What a tool does beyond its schema. "Reads" names the [datasets](#datasets).
 
 **`list_reference`** is built in, except `known_issues`, which is read from the platform's help centre.
 
-**The dataframe tools** run on one canvas per tenant, through `services/canvas/canvas-bridge.ts`. Tables are named `df_XXXXX_XXXXX` and live for 24 hours from their last use. Queries go through the framework's gate for read-only SQL, without system catalogs and `json_serialize_plan`. The name of a table is what gives access to it, so an error names only tables that the caller's own SQL names, and over HTTP without authentication all callers share one canvas, so `dataframe_describe` there needs a table name. With `CANVAS_PROVIDER_TYPE=none` all three are listed as disabled.
+**The dataframe tools** run on one canvas per tenant, through `services/canvas/canvas-bridge.ts`. Tables are named `df_XXXXX_XXXXX` and live for 24 hours from their last use, but never longer than their canvas, which the framework drops 7 days after it was made. Queries go through the framework's gate for read-only SQL, without system catalogs and `json_serialize_plan`. The name of a table is what gives access to it, so an error names only tables that the caller's own SQL names, and over HTTP without authentication all callers share one canvas, so `dataframe_describe` there needs a table name. With `CANVAS_PROVIDER_TYPE=none` clients see none of the three; the server's landing page shows them as disabled, with the setting that turns them on.
 
 ## Domain rules
 
@@ -170,7 +175,7 @@ Each rule lives in one module; tools call it and don't restate it.
 | Outages, units, capacity by unit | its price zones | DE-LU |
 | Imbalance | its imbalance areas | price area `DE` |
 
-Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra spaces, over codes, names, aliases, ISO codes and EIC codes. A name that isn't among them is looked up as a country in 33 European languages, through the runtime's `Intl.DisplayNames`: "Frankreich", "Česko". A name that matches nothing comes back in `unresolved` with up to three near ones. Two EIC codes share the map code `DK` (country `10Y1001A1001A65H`, control area `10Y1001A1001A796`), so resolution returns an EIC.
+Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra spaces, over codes, names, aliases, ISO codes and EIC codes. A name that isn't among them is looked up as a country in more than 30 European languages, through the runtime's `Intl.DisplayNames`: "Frankreich", "Česko". A name that matches nothing comes back in `unresolved` with up to three near ones. Two EIC codes share the map code `DK` (country `10Y1001A1001A65H`, control area `10Y1001A1001A796`), so resolution returns an EIC.
 
 **R2. Germany.** Price zone `DE_LU`, country `DE` and four control areas hold the same megawatts, so one answer reads one of them. Price drivers use `DE_LU` for every series. Outage, unit and plant files have no country row, so there "Germany" is DE-LU, and a note says that includes Luxembourg.
 
@@ -212,9 +217,9 @@ Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra 
 
 **R18. Imbalance areas** (`series/imbalance-volume.ts`). German prices are under `DE`, and before 22 June 2022 under `DE_LU`; volumes under the four control areas, which are summed. Italian prices are per zone and the volume is national (`volume_area: "IT"`). `Status` blank is `not_stated`, `Intermediate` is `provisional`.
 
-**R19. Unit names** (`units/match.ts`). Normalised as in R1, tried in order: unit code, plant code, exact unit name, exact plant name, every word of the input starting a word of the name, then the same for the registered location, since Czech plants are filed under abbreviations (`ETEM_______` is at Temelín). The first that finds anything decides. `ä`, `ö`, `ü`, `ø` and `å` also match as two letters, and "Saint" as "St". Numbers, single letters and Roman numerals have to stand alone: "1" doesn't match "12", nor "Block B" `Block A`, nor "II" `III`. "unit", "block", "blok" and "reactor" may be missing from the name when another word is left: "Flamanville unit 3" finds `FLAMANVILLE 3`, while "unit 3" alone finds nothing. Matches are grouped by country and base name: the plant's name without trailing numbers, single letters, Roman numerals and those four words. One group means all its units; more are ambiguous. A plant that was once registered without units stands for its units, and one that never had any gives way to one with units: "Fessenheim" finds a hydro plant registered without units under exactly that name and goes on to `FESSENHEIM 1` and `2`. The exact name counts when no unit is found that way, or units of several plants. Closed units without output are left out, with a note.
+**R19. Unit names** (`units/match.ts`). Normalised as in R1, tried in order: unit code, plant code, exact unit name, exact plant name, every word of the input starting a word of the name, then the same for the registered location, since Czech plants are filed under abbreviations (`ETEM_______` is at Temelín). The first that finds anything decides. `ä`, `ö`, `ü`, `ø` and `å` also match as two letters, and "Saint" as "St". Numbers, single letters and Roman numerals have to stand alone: "1" doesn't match "12", nor "Block B" `Block A`, nor "II" `III`. "unit", "block", "blok" and "reactor" may be missing from the name when another word is left: "Flamanville unit 3" finds `FLAMANVILLE 3`, while "unit 3" alone finds nothing. A name that finds nothing is tried again with its Roman numerals as figures and its figures as Roman numerals, up to ten: "Almaraz I" finds `ALMARAZ 1`. Where only the other way is a whole name in the registry, that way is tried first. Matches are grouped by country and base name: the plant's name without trailing numbers, single letters, Roman numerals and those four words. One group means all its units; more are ambiguous. A plant that was once registered without units stands for its units, and one that never had any gives way to one with units: "Fessenheim" finds a hydro plant registered without units under exactly that name and goes on to `FESSENHEIM 1` and `2`. The exact name counts when no unit is found that way, or units of several plants. Closed units without output are left out, with a note.
 
-**R20. Known issues** (`entsoe/known-issues.ts`, `mcp-server/tools/explain-gaps.ts`). The help-centre article is read only when `coverage` has a `missing` gap or for the `known_issues` topic, and kept for an hour. An issue goes in `may_explain` when it names the dataset's number and no country, or the country of the area with the gap. A two-letter code names a country only where it is marked as one, as in `BZN|IE(SEM)` or `[DK]`, since "IT" and "AM" are also words. The days in its title decide whether it fits: one day, a range, or "since" with no end. Without any, it fits a gap that ended at most seven days before the report. Issues that name a day of the gap come first, then the newest report. A complete series never carries one. If the article can't be read, a note says so. Its body is HTML with one `<div id="issue-N">` per issue.
+**R20. Known issues** (`entsoe/known-issues.ts`, `mcp-server/tools/explain-gaps.ts`). The help-centre article is read only when `coverage` has a `missing` gap or for the `known_issues` topic, and kept for an hour. An issue goes in `may_explain` when it names the dataset's number and no country, or the country of the area with the gap. A two-letter code names a country only where it is marked as one, as in `BZN|IE(SEM)` or `[DK]`, since "IT" and "AM" are also words. The days in its title — or, if the title has none, on a labelled `Impacted time period:` line in its text (other dates in prose are ignored) — decide whether it fits: one day, a range, or "since"/"from" with no end. Without any, a gap that has ended (`newest` at or after the gap's end) fits when it ended at most seven days before the report; an unended gap fits when its last day is on or after the first day of the calendar month before the report. Issues that name a day of the gap come first, then the newest report. A complete series never carries one. If the article can't be read, a note says so. Its body is HTML with one `<div id="issue-N">` per issue.
 
 ## Outcome and coverage
 
@@ -273,6 +278,7 @@ A missing file and a future file both answer 400 with the key `…/file/download
 | `flows` | PhysicalFlows 12.1.G | month, 2014-04 | `OutArea…`, `InArea…`, `Flow[MW]` | +3 h | yes |
 | `schedules` | CommercialSchedules 12.1.F | month, 2014-09 | `OutArea…`, `InArea…`, `DayAheadCapacity[MW]`, `TotalCapacity[MW]` | D−1 20:00; total +3 h | |
 | `net_positions` | CommercialSchedulesNetPositions 12.1.F | month, 2014-12 | the same capacities, `DayAheadSchedulesDirection`, `TotalSchedulesDirection` | as schedules | |
+| `offered_capacity` | OfferedTransferCapacitiesImplicit 11.1 | month, 2014-12 | `ContractType` (`Day-ahead` only), `OutArea…`, `InArea…`, `Capacity[MW]` | none | |
 | `generation_outages` | UnavailabilityOfProductionAndGenerationUnits 15.1.A_B_C_D | month, 2011-10 | notice columns, `Type`, `ProductionType`, `AvailableCapacity[MW]` | none | |
 | `transmission_outages` | UnavailabilityInTheTransmissionGrid 10.1.A_B | month, 2014-03 | notice columns with `AssetsCodes`, `AssetsNames`, `AssetsTypes`; `Type`, `OutArea…`, `InArea…`, `NewNTC[MW]` | none | yes |
 | `transmission_asset_outages` | UnavailabilityInTheTransmissionGridAffectedAssets 10.1.A_B | month, 2025-01 | notice columns, `Type`, `AreaCodes` (one, or two joined by `/`), `InstalledCapacity[MW]`, `AvailableCapacity[MW]` | none | yes |
@@ -307,7 +313,7 @@ One SQLite file, `cache-v1.db`, through `node:sqlite` in WAL mode. One worker th
 - **Notices** hold their newest version and its segments. Earlier versions that changed something are kept beside it, with a count of the identical ones that followed.
 - **Units, capacities, reservoir levels and long-term load ranges** are plain tables.
 
-**Opening.** The connection sets `busy_timeout`, then `auto_vacuum=incremental` before `journal_mode=wal`. It repeats the WAL switch while SQLite answers `SQLITE_BUSY`, because on a new file that switch ignores `busy_timeout`. The schema is made inside `begin immediate`, after another look at `user_version`. The reader opens read-write and sets `query_only=1`, because Bun on macOS can't open a cold WAL file read-only.
+**Opening.** The connection sets `busy_timeout`, then `auto_vacuum=incremental` before `journal_mode=wal`. It repeats the WAL switch while SQLite answers `SQLITE_BUSY`, because on a new file that switch ignores `busy_timeout`. The schema is made inside `begin immediate`, after another look at `user_version`. The reader opens read-write and sets `query_only=1`, because Bun on macOS can't open a cold WAL file read-only. Each use of it compares the file at the path with the one it has open, so when someone empties the directory while the server runs, the next call starts a new cache. A file that SQLite can't read as a database is replaced by a new one, with a warning in the log: everything in it can be downloaded again.
 
 **Loading a file.** `loadFile()` streams the zip, checking length and CRC-32, and parses everything. Only then does it run `begin immediate`, delete the old copy, insert, commit. The write lock is held for under a second, and a failed load leaves the old copy in place.
 
@@ -316,7 +322,7 @@ One SQLite file, `cache-v1.db`, through `node:sqlite` in WAL mode. One worker th
 **Serving a call.** `Loader.ensure(files)`:
 
 1. Reads the export log if the last read is over 10 minutes old, and sorts the files into current, to load, and absent.
-2. Queues the ones to load. Concurrent calls share one load per file; four files are downloaded or stored at once, and one worker stores them one by one.
+2. Queues the ones to load. Concurrent calls share one load per file; four files are downloaded or stored at once, and one worker stores them one by one. Optional side-data loads (`offered_capacity`) use at most one slot and yield to required loads in both the download queue and the worker queue.
 3. Returns when all are in, or **30 seconds** after the call began: many clients give a call 60, and reading a long window for many areas needs a good part of them. Loads go on after that, so the same call picks up from there. A cancelled call stops waiting; shutdown aborts the loads.
 
 - **Stale copy:** when a newer file can't be fetched, or isn't in by then, the stored copy answers, with `stale_since` (its export time) and a note giving the reason, a refused login included. When it wasn't known in time whether there is a newer one, the note says that instead.
@@ -328,11 +334,11 @@ One SQLite file, `cache-v1.db`, through `node:sqlite` in WAL mode. One worker th
 
 **Location** when `EUROGRID_CACHE_DIR` is unset: `~/Library/Caches/europe-electricity-mcp-server` on macOS; `$XDG_CACHE_HOME`, else `~/.cache`, plus `/europe-electricity-mcp-server` on Linux; `%LOCALAPPDATA%\europe-electricity-mcp-server\Cache` on Windows. The Docker image sets the variable to `/usr/src/app/.cache`, owned by its user; mount a volume to keep it. The directory is created at the first data call; if it can't be written, the call fails as a `ConfigurationError` naming the variable. Several processes can share one.
 
-**HTTP warm-up.** With the HTTP transport and an account set, a loop ensures at startup and every 60 minutes the current and previous month of every monthly dataset except `load_forecast_long`, the registry, installed capacity, and this year's reservoir file. It takes one file at a time, so a caller waits behind at most one, and stops until the next hour on a 429 or a rejected login.
+**HTTP warm-up.** With the HTTP transport and an account set, a loop ensures at startup and every 60 minutes the current and previous month of every monthly dataset except `load_forecast_long` (loading `offered_capacity` in the optional lane), the registry, installed capacity, and this year's reservoir file. It takes one file at a time, so a caller waits behind at most one, and stops until the next hour on a 429 or a rejected login.
 
 ## Configuration
 
-`config/server-config.ts` parses the variables in `setup()`; the README lists them. `EUROGRID_CLAMP_LIMITS` and `EUROGRID_DATAFRAME_DROP_ENABLED` shape the tool list, which is built before `setup()` runs, so they are also read earlier, with the default for an invalid value, and `setup()` then reports it. One of `ENTSOE_EMAIL` and `ENTSOE_PASSWORD` without the other fails the start. Without both, the server starts, `eurogrid_list_reference` works, and data calls answer from files already in the cache, as stale, or fail as `credential_missing`.
+`config/server-config.ts` parses the variables in `setup()`; the README lists them. `EUROGRID_CLAMP_LIMITS`, `EUROGRID_DATAFRAME_DROP_ENABLED` and `CANVAS_PROVIDER_TYPE` shape the tool list, which is built before `setup()` runs, so they are also read earlier. An invalid value of the first two counts as the default there, and `setup()` then reports it. One of `ENTSOE_EMAIL` and `ENTSOE_PASSWORD` without the other fails the start. Without both, the server starts, `eurogrid_list_reference` works, and data calls answer from files already in the cache, as stale, or fail as `credential_missing`.
 
 `CANVAS_PROVIDER_TYPE` defaults to `duckdb`, and to `none` in the `.mcpb`, which ships no native module. With `none` the SQL tools aren't listed, and the data tools have no `stage`.
 
@@ -371,7 +377,7 @@ Also test: Belgian imbalance prices, 2026-12-21 to 23 (288 intervals, mean 155.6
 ## Known limits
 
 - Data is as fresh as the hourly export. Most load, generation and flow series run one to three hours behind, some areas far more.
-- Plant output and outages cover units and changes of 100 MW or more. Lost import and export capacity on Nordic borders isn't in the File Library.
+- The unit registry, plant output and plant outages cover larger units, as a rule from 100 MW, so capacity by unit doesn't add up to a country's total. Lost import and export capacity on Nordic borders isn't in the File Library.
 - Irish price drivers have no load forecast: load is published for Ireland, not for the all-island price zone. IT-SACOAC and IT-SACODC have no load or generation, and NO2NSL has prices only.
 - The platform's own codes stand in for names it doesn't give: some Norwegian plants are filed as `50WP…`, British units under their balancing-unit codes.
 - The PL–UA_IPS and IT-Sicily–MT borders have no opening day in the area table, so they count as neighbours for all dates.
@@ -394,6 +400,6 @@ Also test: Belgian imbalance prices, 2026-12-21 to 23 (288 intervals, mean 155.6
 7. **Outages sort by the greatest loss, for every kind.** On a busy border a dead cable is otherwise far down the list (T16).
 8. **Outages filter on operator text.** The structured reason has four values, so causes such as cooling-water limits are only in the comment.
 9. **Lost energy is worked out in the server.** Overlapping notices on one unit can't be untangled from the rows (T17).
-10. **`areas` is required for generation only.** Its summary has an entry for every area and fuel, up to 21 each.
+10. **Generation without `areas` ranks countries and leaves out their fuels.** With up to 21 entries for each country the ranking would be hard to find; naming `areas` or `fuels` brings them back.
 11. **A failed download reads as `loading`, not as a gap.** Only data known to be absent is reported missing.
 12. **Imbalance figures are due after 180 days.** Areas settle on their own schedules, Cyprus about five months later, so a trailing gap isn't called missing before that.

@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="europe-electricity-mcp-server"
-LABEL org.opencontainers.image.description="Query ENTSO-E data on European electricity prices, generation, load, flows, outages, imbalances, capacity, and hydro storage via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Look up European electricity prices, generation, demand, cross-border flows, and power plant outages from ENTSO-E via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/europe-electricity-mcp-server"

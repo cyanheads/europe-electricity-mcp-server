@@ -1,6 +1,6 @@
 # europe-electricity-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 12:08:59
+Generated on: 2026-12-24 19:34:52
 
 ```text
 europe-electricity-mcp-server/
@@ -189,6 +189,7 @@ europe-electricity-mcp-server/
 │   │   │   ├── collect-tables.ts
 │   │   │   ├── evict.ts
 │   │   │   ├── load-file.ts
+│   │   │   ├── load-thread.ts
 │   │   │   ├── load-worker.ts
 │   │   │   ├── loader.ts
 │   │   │   ├── reader.ts
@@ -238,7 +239,8 @@ europe-electricity-mcp-server/
 │   │   │   └── registry.ts
 │   │   ├── app-services.ts
 │   │   ├── rounding.ts
-│   │   └── types.ts
+│   │   ├── types.ts
+│   │   └── until-aborted.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -269,6 +271,7 @@ europe-electricity-mcp-server/
 │   │   └── upstream/
 │   │       ├── export-log.tsv
 │   │       ├── known-issues.html.txt
+│   │       ├── offered-capacity-2026-12.tsv
 │   │       └── prices-2026-07.tsv
 │   ├── fuzz/
 │   │   ├── area-names.fuzz.test.ts
@@ -383,7 +386,8 @@ europe-electricity-mcp-server/
 │   │   │   ├── match.test.ts
 │   │   │   └── registry.test.ts
 │   │   ├── app-services.test.ts
-│   │   └── rounding.test.ts
+│   │   ├── rounding.test.ts
+│   │   └── until-aborted.test.ts
 │   └── smoke/
 │       └── definitions.smoke.test.ts
 ├── .dockerignore

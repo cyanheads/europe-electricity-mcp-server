@@ -112,7 +112,7 @@ For env booleans use `z.stringbool()`, never `z.coerce.boolean()`, which reads `
 
 ### Entry point
 
-`src/index.ts` sets `CANVAS_PROVIDER_TYPE=duckdb` when unset, then calls `createApp()` with `name`, `title`, the tool definitions, `skills: 'skills'`, `instructions`, `usageReporting`, `setup()` (services, and the hourly warm-up over HTTP) and `teardown()`.
+`src/index.ts` sets `CANVAS_PROVIDER_TYPE=duckdb` when unset, then calls `createApp()` with `name`, `title`, the tool definitions, `skills: 'skills'`, `sessionMode: 'stateless'`, `instructions`, `usageReporting`, `setup()` (services, and the hourly warm-up over HTTP) and `teardown()`.
 
 ---
 
