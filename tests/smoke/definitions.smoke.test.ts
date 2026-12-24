@@ -201,6 +201,22 @@ describe('the tool list', () => {
   });
 });
 
+describe('the guide skill', () => {
+  it('is served to clients, and names only tools that are in the list', async () => {
+    const client = await startServer().connect();
+    const { resources } = await client.request('resources/list');
+    const uri = 'skill://europe-electricity-guide/SKILL.md';
+    expect(resources).toEqual([expect.objectContaining({ uri })]);
+    const { contents } = await client.request('resources/read', { uri });
+    const text: string = contents[0].text;
+    expect(text).toContain('name: europe-electricity-guide');
+    // A family of tools is written `eurogrid_dataframe_*`, which isn't a name.
+    const named = new Set(text.match(/\beurogrid_\w*[a-z]\b/g));
+    expect(named.size).toBeGreaterThan(0);
+    expect(namesOf(listing)).toEqual(expect.arrayContaining([...named]));
+  }, 30_000);
+});
+
 describe('with EUROGRID_CLAMP_LIMITS=false', () => {
   it('each limit has its cap as the maximum, since a larger value is refused', async () => {
     const strict = await listingWith({ EUROGRID_CLAMP_LIMITS: 'false' });
