@@ -7,6 +7,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import type { KnownIssue } from '@/services/types.js';
+import { untilAborted } from '@/services/until-aborted.js';
 
 const ARTICLE_URL =
   'https://transparencyplatform.zendesk.com/api/v2/help_center/en-us/articles/52667143477777.json';
@@ -39,17 +40,6 @@ export function createKnownIssues(now: () => number): KnownIssues {
   };
 }
 
-async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  const { promise: stopped, reject } = Promise.withResolvers<never>();
-  const abort = () => reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    return await Promise.race([work, stopped]);
-  } finally {
-    signal.removeEventListener('abort', abort);
-  }
-}
-
 const ArticleSchema = z.object({ article: z.object({ body: z.string(), html_url: z.url() }) });
 
 async function readArticle(): Promise<KnownIssue[]> {
@@ -78,22 +68,28 @@ function unavailable(problem: string, cause?: Error): McpError {
 
 const unrecognised = () => unavailable('no longer has the form this version reads');
 
+/*
+ * The expressions below read a page that others write, so each takes time in proportion to its length: a tag ends before the
+ * next `<`, and what is never closed runs to the end of the text, as in a browser. Otherwise every unclosed `<` would be
+ * followed to the end again.
+ */
+
 /** The section headed `Open issues (5)`. Its count tells whether every issue was recognised. */
 function openIssues(body: string, articleUrl: string): KnownIssue[] {
   const section =
-    /<h2\b[^>]*>\s*Open issues \((\d+)\)\s*<\/h2>([\s\S]*?)(?=<h2\b[^>]*>\s*Resolved issues|$)/i.exec(
+    /<h2\b[^<>]*>\s*Open issues \((\d+)\)\s*<\/h2>([\s\S]*?)(?=<h2\b[^<>]*>\s*Resolved issues|$)/i.exec(
       body,
     );
   if (!section) throw unrecognised();
   const [, count, html = ''] = section;
-  // Splitting at a group keeps what it matched: the text before the first issue, then id and content in turn.
-  const [, ...parts] = html.split(/<div\b[^>]*\bid="issue-(\d+)"[^>]*>/);
-  const issues: KnownIssue[] = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    issues.push(readIssue(parts[i] ?? '', parts[i + 1] ?? '', articleUrl));
-  }
-  if (issues.length !== Number(count)) throw unrecognised();
-  return issues;
+  const starts = [...html.matchAll(/<div\b[^<>]*>/g)].flatMap(({ 0: tag, index }) => {
+    const id = /\bid="issue-(\d+)"/.exec(tag)?.[1];
+    return id ? { id, at: index, inside: index + tag.length } : [];
+  });
+  if (starts.length !== Number(count)) throw unrecognised();
+  return starts.map(({ id, inside }, i) =>
+    readIssue(id, html.slice(inside, starts[i + 1]?.at), articleUrl),
+  );
 }
 
 /**
@@ -105,7 +101,7 @@ function readIssue(id: string, html: string, articleUrl: string): KnownIssue {
   const header = lines.findIndex((line) => line.includes(`Issue ID: ${id}`));
   const footer = lines.findLastIndex((line) => line.startsWith('Reported:'));
   const title = lines[header + 1];
-  const [category] = textLines(/<span\b[^>]*>([^<]*)<\/span>\s*<\/div>/.exec(html)?.[1] ?? '');
+  const [category] = textLines(/<span\b[^<>]*>([^<]*)<\/span>\s*<\/div>/.exec(html)?.[1] ?? '');
   const reported = isoDate(lines[footer], 'Reported');
   const updated = isoDate(lines[footer], 'Last updated');
   if (header < 0 || !title || !category || !reported || !updated) throw unrecognised();
@@ -142,11 +138,14 @@ const ENTITIES: ReadonlyMap<string, string> = new Map([
 /** HTML as lines of plain text. A picture becomes `[image]`, so that a reader knows the page shows more. */
 function textLines(html: string): string[] {
   return html
-    .replace(/<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
     .replace(/\s+/g, ' ')
-    .replace(/<img\b[^>]*>/gi, '[image]')
-    .replace(/<\/?(?:br|div|p|hr|li|[ou]l|h\d|t[dhr]|table|summary|blockquote|pre)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]*>/g, '')
+    .replace(/<img\b[^<>]*>/gi, '[image]')
+    .replace(
+      /<\/?(?:br|div|p|hr|li|[ou]l|h\d|t[dhr]|table|summary|blockquote|pre)\b[^<>]*>/gi,
+      '\n',
+    )
+    .replace(/<[^<>]*>/g, '')
     .replace(/&(?:#(\d+)|#x([\da-f]+)|([a-z]+));/gi, (entity, decimal, hex, name) => {
       const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
       return (code <= 0x10ffff ? String.fromCodePoint(code) : ENTITIES.get(name)) ?? entity;

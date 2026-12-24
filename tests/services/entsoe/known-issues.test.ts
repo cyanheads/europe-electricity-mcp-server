@@ -60,6 +60,20 @@ describe('the page', () => {
     expect((await list())[1]?.text).toBe('First line — naïve\n5 &euro; &#x110000;');
   });
 
+  // Read again from every one of them to the end, this many would take longer than a test may.
+  it.each(['<div', '<', '<img', '<h2 '])('can hold 100 KB of unclosed %s', async (unclosed) => {
+    const many = unclosed.repeat(100_000 / unclosed.length);
+    serve(PAGE.replace('Second line', `${many}<p>Second line`));
+    const [, second] = await list();
+    expect(second?.id).toBe('9483010');
+    expect(second?.text.endsWith('\nSecond line')).toBe(true);
+  });
+
+  it('hides what follows a comment that never ends, so an issue without its dates is not guessed at', async () => {
+    serve(PAGE.replace('Second line', '<!-- Second line'));
+    await expect(list()).rejects.toMatchObject({ data: { reason: 'issues_unavailable' } });
+  });
+
   it('can have no open issue, and its resolved ones are left out', async () => {
     const [open = '', resolved = ''] = PAGE.split(/(?=<h2[^>]*>Resolved)/);
     const noneOpen = open.slice(0, open.indexOf('<div id=')).replace('(2)', '(0)');
