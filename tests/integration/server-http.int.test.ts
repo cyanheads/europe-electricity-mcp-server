@@ -62,6 +62,34 @@ it('answers each client, loads the current files on its own, and ends on SIGTERM
   for (const marker of CREDENTIAL_MARKERS) expect(stderr).not.toContain(marker);
 });
 
+it.each([
+  { mode: 'stateless by default', env: {}, issues: false },
+  { mode: 'as MCP_SESSION_MODE says', env: { MCP_SESSION_MODE: 'stateful' }, issues: true },
+])('keeps sessions $mode', async ({ env, issues }) => {
+  const server = startServer({ env, transport: 'http' });
+  const [, url = ''] = await server.logged(/HTTP transport listening at (http:[^\s"]+)/);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test-client', version: '1.0.0' },
+      },
+    }),
+  });
+  expect(await response.text()).toContain('"name":"europe-electricity-mcp-server"');
+  expect(response.headers.has('mcp-session-id')).toBe(issues);
+  expect((await server.stop()).code).toBe(0);
+});
+
 it('ends on SIGTERM in the middle of a download, and leaves nothing half-done', async () => {
   const server = startServer({
     env: LOGIN,
