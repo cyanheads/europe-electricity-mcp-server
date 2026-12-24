@@ -4,18 +4,28 @@
  */
 
 import { areaByEic } from '@/services/areas/resolve.js';
+import { lossByDay, type WindowLoss } from '@/services/outages/by-day.js';
 import { roundPower } from '@/services/rounding.js';
 import { chunksOf, eachSlice } from '@/services/series/slices.js';
 import { formatLocal } from '@/services/time/zones.js';
-import type { FuelTotal, Segment, Span, StoredNotice, UnitLoss } from '@/services/types.js';
+import type {
+  DayLoss,
+  FuelTotal,
+  Segment,
+  Span,
+  StoredNotice,
+  UnitLoss,
+} from '@/services/types.js';
 import type { UnitIndex } from '@/services/units/registry.js';
 
 const HOUR = 3600;
 /** Notices put together by asset in one go. */
 const NOTICES_PER_SLICE = 1500;
 
-/** What was lost, by fuel and by unit. */
+/** What was lost, by day, by fuel and by unit. */
 export interface OutageTotals {
+  /** Every date of the window, in order. They add up to the energy in `byFuel`, and there are none where that has none. */
+  byDay: DayLoss[];
   byFuel: FuelTotal[];
   units: UnitLoss[];
 }
@@ -86,9 +96,9 @@ export function energyLost(notice: StoredNotice, installedMw: number, window: Sp
 }
 
 /**
- * Totals by fuel and by unit, over the notices that are current, active and in force in the window. Both come by energy lost,
- * then by MW. A window whose `from` equals its `to` is one moment and has no energy. Pass a function when areas in several
- * time zones each have their own window. Copies have to be folded first, or `notices` counts them.
+ * Totals by day, by fuel and by unit, over the notices that are current, active and in force in the window. Fuels and units
+ * come by energy lost, then by MW. A window whose `from` equals its `to` is one moment and has no energy. Pass a function when
+ * areas in several time zones each have their own window. Copies have to be folded first, or `notices` counts them.
  */
 export function outageTotals(
   notices: readonly StoredNotice[],
@@ -144,6 +154,9 @@ function totalsOf(
     if (lostMwh !== undefined) total.unavailable_mwh = (total.unavailable_mwh ?? 0) + lostMwh;
   }
   return {
+    byDay: lossByDay(
+      entries.flatMap(({ inWindow, lostMwh }) => (lostMwh === undefined ? [] : inWindow)),
+    ),
     byFuel: [...byFuel.values()].sort(byLoss).map(({ unavailable_mwh: mwh, ...total }) => ({
       ...total,
       installed_mw: roundPower(total.installed_mw),
@@ -225,23 +238,27 @@ function takeInUnits(assets: ReadonlyMap<string, Asset>): Asset[] {
 function summarize(
   { atZero, code, fuel, installed, lost, notices }: Asset,
   windowOf: (notice: StoredNotice) => Span,
-): { atZero: boolean; loss: UnitLoss; lostMwh: number | undefined } {
+): { atZero: boolean; inWindow: WindowLoss; loss: UnitLoss; lostMwh: number | undefined } {
   const newest = notices[0] as StoredNotice;
-  const { from, to } = windowOf(newest);
-  const lostMwh = lost.length === 0 || from === to ? undefined : energyOf(lost);
+  const area = areaByEic(newest.area);
+  const zone = area?.timeZone ?? 'UTC';
+  const window = windowOf(newest);
+  const lostMwh = lost.length === 0 || window.from === window.to ? undefined : energyOf(lost);
   const end = Math.max(...notices.map((notice) => notice.end ?? 0));
   return {
     atZero,
+    inWindow: { lost, window, zone },
     lostMwh,
     loss: {
       unit: newest.assetNames ?? code,
       code,
+      area: area?.code ?? newest.area,
       fuel,
       notices: notices.length,
       ...(installed !== undefined && { installed_mw: installed }),
       ...(lost.length > 0 && { unavailable_mw: roundPower(highest(lost)) }),
       ...(lostMwh !== undefined && { unavailable_mwh: roundPower(lostMwh) }),
-      expected_end: formatLocal(end, areaByEic(newest.area)?.timeZone ?? 'UTC'),
+      expected_end: formatLocal(end, zone),
     },
   };
 }

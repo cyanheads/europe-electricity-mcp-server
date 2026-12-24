@@ -5,6 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
   AREA_TYPES,
@@ -42,10 +43,10 @@ import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.
 import { getServices } from '@/services/app-services.js';
 import { areaByEic, publishedPart } from '@/services/areas/resolve.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower } from '@/services/rounding.js';
 import { aggregate } from '@/services/series/aggregate.js';
-import { coverageOf } from '@/services/series/coverage.js';
+import { coverageOf, overallOutcome } from '@/services/series/coverage.js';
 import { difference, regrid, wholeMonths } from '@/services/series/side-by-side.js';
 import { eachSlice } from '@/services/series/slices.js';
 import { statsOf } from '@/services/series/stats.js';
@@ -55,6 +56,7 @@ import { formatLocal } from '@/services/time/zones.js';
 import type {
   AreaRecord,
   AreaType,
+  CoverageEntry,
   Eic,
   FileKey,
   Resolution,
@@ -248,15 +250,21 @@ export const getFlows = tool('eurogrid_get_flows', {
         );
         const choice = chooseCounterparts(record, [...stored.keys()].flatMap(knownArea), named);
         const since = firstDayOf([...stored.values()].flat());
-        const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }));
+        const from = filesRead([...call.searched, ensured]);
+        const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }, from));
         return {
           ensured,
           choice,
           newestExport: own.get(record.eic)?.from ?? null,
           borders: await eachSlice(choice.partners, ctx.signal, (partner) =>
-            readBorder(area, partner, stored.get(partner.eic) ?? [], { basis, read, since }),
+            readBorder(area, partner, stored.get(partner.eic) ?? [], {
+              basis,
+              files: from,
+              read,
+              since,
+            }),
           ),
-          published: positionColumn && readPosition(area, positionColumn, read),
+          published: positionColumn && readPosition(area, positionColumn, from, read),
         };
       },
     );
@@ -271,7 +279,7 @@ export const getFlows = tool('eurogrid_get_flows', {
       now: getServices().now(),
       pending: ensured.pending.length + ensured.failed.length > 0,
       column: basis.columns[0],
-      files: ensured.ready.map(({ file }) => file),
+      files: filesRead([...call.searched, ensured]),
     };
     const coverage: AreaCoverage[] = borders.map(({ net, newest, partner }) => ({
       area: partner,
@@ -287,10 +295,13 @@ export const getFlows = tool('eurogrid_get_flows', {
       const entry = coverageOf(t, { ...shared, area: record, dataset: 'net_positions', newest });
       if (entry.outcome !== 'not_reported') coverage.push({ area: record, zone, entry });
     }
+    const entries = coverage.map(({ entry }) => entry);
+    // Without a file for the window, a note says where the data begins, and the other bases have no more.
     const hasNoSuchSeries =
       choice.isEmpty &&
       record.reports.includes(dataset) &&
-      coverage.every(({ entry }) => entry.outcome === 'not_reported');
+      ensured.ready.some(({ file }) => file.dataset === dataset) &&
+      entries.every(({ outcome }) => outcome === 'not_reported');
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
@@ -306,7 +317,13 @@ export const getFlows = tool('eurogrid_get_flows', {
                   `Nothing is published for ${record.name} with basis "${input.basis}". Call again with ${OTHER_BASES[input.basis]}.`,
                 ]
               : []),
-            ...borderNotes(borders, total, { hasPosition: Boolean(position), zone }),
+            ...(overallOutcome(entries) === 'not_yet_published'
+              ? [
+                  `Nothing is published for this window yet. When to expect it: ${DATASETS[dataset].due}`,
+                ]
+              : []),
+            // The entries of the borders come first, in the same order.
+            ...borderNotes(borders, total, entries, { hasPosition: Boolean(position), zone }),
             ...(published && !position && sum
               ? [
                   `No net position is published for ${record.name} in this window, so net_position adds up the borders.`,
@@ -375,7 +392,7 @@ interface Flow {
 interface Border extends Flow {
   /** When the border counts towards a total: not on days before its first value on which others have one, since the link may be new. */
   counted: Span;
-  /** Start of the newest interval with both directions, inside the window or not. */
+  /** Start of the newest interval with both directions in the files read, inside the window or not. */
   newest: number | null;
   partner: AreaRecord;
   series: readonly StoredSeries[];
@@ -483,7 +500,12 @@ function readBorder(
   { record, span }: AreaWindow,
   partner: AreaRecord,
   series: readonly StoredSeries[],
-  { basis, read, since }: { basis: Basis; read: ReadSlice; since: number },
+  {
+    basis,
+    files,
+    read,
+    since,
+  }: { basis: Basis; files: readonly FileKey[]; read: ReadSlice; since: number },
 ): Border {
   const existing = publishedPart(partner, span, basis.dataset) ?? span;
   const grid = toTimeline(series, existing);
@@ -494,8 +516,8 @@ function readBorder(
   const imports = regrid(toTimeline(back, existing), grid);
   const newest = read((db) =>
     [
-      newestInterval(db, { ...basis, areas: [record.eic], partners: [partner.eic] }),
-      newestInterval(db, { ...basis, areas: [partner.eic], partners: [record.eic] }),
+      newestInterval(db, { ...basis, areas: [record.eic], partners: [partner.eic] }, files),
+      newestInterval(db, { ...basis, areas: [partner.eic], partners: [record.eic] }, files),
     ].flatMap((found) => [...found.values()].map(({ from }) => from)),
   );
   const firstDay = firstDayOf(series);
@@ -520,12 +542,13 @@ function firstDayOf(series: readonly StoredSeries[]): number {
 function readPosition(
   { record, span }: AreaWindow,
   column: 'day_ahead' | 'total',
+  files: readonly FileKey[],
   read: ReadSlice,
 ): { newest: number | null; position: Timeline } {
   const query = { dataset: 'net_positions', columns: [column], areas: [record.eic] } as const;
   return read((db) => ({
     position: toTimeline(readSeries(db, { ...query, span }), span),
-    newest: newestInterval(db, query).get(record.eic)?.from ?? null,
+    newest: newestInterval(db, query, files).get(record.eic)?.from ?? null,
   }));
 }
 
@@ -586,6 +609,11 @@ function borderSummary(
   };
 }
 
+/** Start of the newest interval with a value, before all time when there is none. */
+function newestStart({ start, value }: Timeline): number {
+  return start[value.findLastIndex((one) => !Number.isNaN(one))] ?? Number.NEGATIVE_INFINITY;
+}
+
 /** The newest interval with a value. */
 function newestOf(net: Timeline, zone: string): z.infer<typeof newestSchema> | undefined {
   const last = net.value.findLastIndex((value) => !Number.isNaN(value));
@@ -596,10 +624,11 @@ function newestOf(net: Timeline, zone: string): z.infer<typeof newestSchema> | u
   };
 }
 
-/** What makes a border's figures or the total incomplete. */
+/** What makes a border's figures or the total incomplete. `entries` has the coverage of each border. */
 function borderNotes(
   borders: readonly Border[],
   total: Flow,
+  entries: readonly CoverageEntry[],
   { hasPosition, zone }: { hasPosition: boolean; zone: string },
 ): string[] {
   const hasValue = ({ value }: Timeline) => value.some((one) => !Number.isNaN(one));
@@ -620,11 +649,21 @@ function borderNotes(
       ? `${partner.code} from ${formatLocal(counted.from, zone)}`
       : [],
   );
-  const absent = total.net.value.reduce((sum, value) => sum + (Number.isNaN(value) ? 1 : 0), 0);
-  const holders = borders.flatMap(({ counted, net, partner }) => {
-    const own = net.start.filter(
-      (start, i) => start >= counted.from && Number.isNaN(net.value[i] as number),
-    ).length;
+  // What no border has published yet isn't left out: there is nothing of that time to add up.
+  const published = Math.max(...borders.map(({ net }) => newestStart(net)));
+  const holes = borders.map(({ counted }, i) =>
+    (entries[i]?.gaps ?? []).flatMap(({ span, state }) => {
+      const from = Math.max(span.from, counted.from);
+      const to = state === 'missing' ? span.to : Math.min(span.to, published + 1);
+      return from < to ? { from, to } : [];
+    }),
+  );
+  const isIn = (start: number, spans: readonly Span[]) =>
+    spans.some(({ from, to }) => start >= from && start < to);
+  const all = holes.flat();
+  const absent = total.net.start.filter((start) => isIn(start, all)).length;
+  const holders = borders.flatMap(({ net, partner }, i) => {
+    const own = net.start.filter((start) => isIn(start, holes[i] ?? [])).length;
     return own > 0 ? `${partner.code} (${own})` : [];
   });
   return [

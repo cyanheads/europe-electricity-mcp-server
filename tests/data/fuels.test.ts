@@ -3,8 +3,10 @@
  * @module tests/data/fuels
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { describe, expect, it } from 'vitest';
 import { FUELS, fuelFromPublished, resolveFuels } from '@/data/fuels.js';
+import { toolDefinitions } from '@/mcp-server/tools/definitions/index.js';
 
 /** Every `ProductionType` in the published files. */
 const PUBLISHED = {
@@ -115,6 +117,25 @@ describe('resolveFuels', () => {
       fuels: ['nuclear'],
       unknown: ['Fusion ', '', '???'],
     });
+  });
+
+  it('leaves coal-derived gas out of coal and gas, which every tool that takes fuels says', () => {
+    expect(resolveFuels(['gas', 'coal']).fuels).toEqual(['lignite', 'gas', 'hard_coal']);
+    expect(resolveFuels(['coal_gas']).fuels).toEqual(['coal_gas']);
+    const described = toolDefinitions.flatMap(({ input, name }) => {
+      const field = input instanceof z.ZodObject ? input.shape.fuels : undefined;
+      return field instanceof z.ZodType ? [[name, field.description]] : [];
+    });
+    expect(described.map(([name]) => name).sort()).toEqual([
+      'eurogrid_get_generation',
+      'eurogrid_get_installed_capacity',
+      'eurogrid_search_outages',
+    ]);
+    for (const [, description] of described) {
+      expect(description).toContain(
+        '"coal" is hard coal and lignite, "gas" is natural gas; gas from coke ovens and steelworks is "coal_gas", in neither.',
+      );
+    }
   });
 
   it('never takes an unknown word for a fuel with a similar name', () => {

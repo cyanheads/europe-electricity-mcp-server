@@ -62,7 +62,7 @@ const ensure = (
   loader: Loader,
   files: FileKey[],
   opts: { budgetMs?: number; signal?: AbortSignal } = {},
-) => loader.ensure(files, { signal: never, ...opts });
+) => loader.ensure(files, { budgetMs: 30_000, signal: never, ...opts });
 
 /** A result as one word for each file: `{ '2026-12': 'ready' }`, with the reason for a stale or failed one. */
 function outcomes(result: EnsureResult): Record<string, string> {
@@ -220,7 +220,7 @@ describe('a call for files', () => {
 });
 
 describe('the time limit of a call', () => {
-  it('is 45 seconds; loading goes on, and a later call finds the file', async () => {
+  it('is the one it brings; loading goes on, and a later call finds the file', async () => {
     publish(NOVEMBER, 11);
     publish(DECEMBER, 12);
     const loader = create();
@@ -231,7 +231,7 @@ describe('the time limit of a call', () => {
       answered = true;
     });
     await until(() => platform().count('file') === 2);
-    await vi.advanceTimersByTimeAsync(45 * SECOND - 1);
+    await vi.advanceTimersByTimeAsync(30 * SECOND - 1);
     expect(answered).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(outcomes(await call)).toEqual({ '2026-11': 'ready', '2026-12': 'pending' });

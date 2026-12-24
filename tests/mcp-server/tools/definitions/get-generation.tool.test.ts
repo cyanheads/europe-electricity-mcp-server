@@ -520,14 +520,15 @@ describe('limits', () => {
     expect(past.error?.hint).toContain('from 2025-01-01 to 2026-01-01');
   });
 
-  it('are 15,000 areas times days, with an offer of fewer areas or fewer days that both work', async () => {
-    const reporting = AREAS.filter(
-      ({ reports, types }) => reports.includes('generation') && types.includes('BZN'),
-    );
-    const areas = reporting.slice(0, 41).map(({ code }) => code);
+  const reporting = AREAS.filter(
+    ({ reports, types }) => reports.includes('generation') && types.includes('BZN'),
+  );
+  const areas = reporting.slice(0, 41).map(({ code }) => code);
+  const year = { from: '2025-01-01', to: '2026-01-01', limit: 0 };
+
+  it('are 15,000 areas times days, with an offer of fewer areas or fewer days', async () => {
     // Their clocks differ, so together their days run for longer than one area's.
     expect(new Set(reporting.slice(0, 41).map(({ timeZone }) => timeZone)).size).toBeGreaterThan(3);
-    const year = { from: '2025-01-01', to: '2026-01-01', limit: 0 };
     const { error } = await tools.call(getGeneration, { ...year, areas });
     expect(error).toEqual({
       reason: 'request_too_large',
@@ -537,10 +538,13 @@ describe('limits', () => {
     });
     // Refused before anything was loaded.
     expect(tools.loaded).toEqual([]);
+  });
 
-    const fewer = await tools.call(getGeneration, { ...year, areas: areas.slice(0, 40) });
-    expect(fewer.error).toBeUndefined();
-    const shorter = await tools.call(getGeneration, { ...year, areas, to: '2025-12-31' });
-    expect(shorter.error).toBeUndefined();
+  it.each([
+    ['40 areas', { areas: areas.slice(0, 40) }],
+    ['365 days', { areas, to: '2025-12-31' }],
+  ])('are not passed with the %s that were offered', async (_what, fits) => {
+    const { error } = await tools.call(getGeneration, { ...year, ...fits });
+    expect(error).toBeUndefined();
   });
 });

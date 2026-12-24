@@ -121,16 +121,12 @@ describe('installed capacity', () => {
 
 describe('long-term load forecasts', () => {
   const EVER = { from: 0, to: utc('2030-01-01') };
+  const JULY = { dataset: 'load_forecast_long', period: '2026-07' } as const;
   const load = (rows: PublishedRow[], horizon = 'week_ahead') =>
-    loadRows(
-      dir(),
-      { dataset: 'load_forecast_long', period: '2026-07' },
-      rows,
-      (db, { badRows }) => ({
-        badRows,
-        ranges: readLoadRanges(db, horizon, EVER),
-      }),
-    );
+    loadRows(dir(), JULY, rows, (db, { badRows }) => ({
+      badRows,
+      ranges: readLoadRanges(db, horizon, EVER, [JULY]),
+    }));
   const range = (more: PublishedRow) => ({
     ...OLD,
     'DateTime(UTC)': '2026-07-01 22:00:00',

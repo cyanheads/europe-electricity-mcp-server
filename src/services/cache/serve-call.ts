@@ -18,8 +18,11 @@ import {
 import { monthsOf } from '@/services/time/window.js';
 import type { Eic, FileKey, Span } from '@/services/types.js';
 
-/** How long one tool call waits for downloads, over all its `withFiles()` together. */
-const CALL_BUDGET_MS = 45_000;
+/**
+ * How long one tool call waits for downloads, over all its `withFiles()` together. Many clients give a call 60 seconds, and
+ * reading a long window for many areas takes a good part of them.
+ */
+const CALL_BUDGET_MS = 30_000;
 const DAY_SECONDS = 86_400;
 
 /** Reads one slice on one snapshot of the cache. Use the reader functions on the `db` it passes, and nothing asynchronous. */
@@ -70,6 +73,11 @@ export async function withFiles<T>(
   }
 }
 
+/** The files an answer is made from: the stored ones of each of these results. */
+export function filesRead(results: readonly EnsureResult[]): FileKey[] {
+  return results.flatMap(({ ready }) => ready.map(({ file }) => file));
+}
+
 /** What `newestPublished()` found. */
 export interface NewestPublished {
   /** What became of the files it read. One that is pending or failed can hold newer values, so the answer has to name it. */
@@ -96,10 +104,7 @@ export async function newestPublished<D extends SeriesDataset>(
       monthsOf(span).map((period): FileKey => ({ dataset: q.dataset, period })),
       (ensured, read): NewestPublished => ({
         ensured,
-        // Files older than that can be stored too, and would make a default window depend on what happens to be cached.
-        newest: new Map(
-          [...read((db) => newestInterval(db, q))].filter(([, last]) => last.to > previousMonth),
-        ),
+        newest: read((db) => newestInterval(db, q, filesRead([ensured]))),
       }),
     );
 

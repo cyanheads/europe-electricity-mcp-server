@@ -97,7 +97,7 @@ it.each<[string, (at: FakePlatform) => void]>([
   const loader = rig.create();
   const signal = new AbortController().signal;
   for (let call = 0; call < 2; call++) {
-    const { result } = await runClock(loader.ensure(FILES, { signal }), 5000);
+    const { result } = await runClock(loader.ensure(FILES, { budgetMs: 30_000, signal }), 5000);
     holdsNone(everythingIn(result));
   }
   await loader.dispose();
@@ -113,7 +113,8 @@ it.each<[string, (at: FakePlatform) => void]>([
 it('no credential shows up when the server stops in the middle of a login', async () => {
   const loader = rig.create();
   platform().hold('login');
-  const call = loader.ensure(FILES, { signal: new AbortController().signal });
+  const { signal } = new AbortController();
+  const call = loader.ensure(FILES, { budgetMs: 30_000, signal });
   const settled = Promise.allSettled([call]);
   await until(() => platform().count('login') === 1);
   await loader.dispose();

@@ -35,13 +35,15 @@ interface Spelling {
 
 /** Lookups by name over the registry. */
 export type UnitMatcher = Pick<UnitIndex, 'closest' | 'match'>;
+type Match = ReturnType<UnitMatcher['match']>;
 
 /**
  * Finds units by code or name: a unit's or plant's code, a unit's whole name, a plant's whole name, then names in which
  * every word of the input starts a word, then places in the same way, since Czech plants are filed under abbreviations. The
- * first of these that finds anything decides. Units come as `newestOf()` gives them. A record for a plant without units
- * stands for the plant's units where it has any. When units belong to several plants the answer is ambiguous, but plants
- * that never list a unit, or only cancelled ones, give way to the others: they have no output.
+ * first of these that finds anything decides, but a name that finds only plants without units goes on to units of that name
+ * and stands for the plants when there are none, or when those belong to several. Units come as `newestOf()` gives them. A
+ * record for a plant without units stands for the plant's units where it has any. When units belong to several plants the
+ * answer is ambiguous, but plants that never list a unit, or only cancelled ones, give way to the others: they have no output.
  */
 export function unitMatcher(
   records: readonly UnitRecord[],
@@ -57,53 +59,82 @@ export function unitMatcher(
       record.unitCode,
     ];
 
-  const match: UnitMatcher['match'] = (input) => {
-    const code = input.trim().toUpperCase();
-    const keys = new Set(waysToAsk(input).map((words) => words.join('')));
-    keys.delete('');
-    const isNamed = wordFilter(input);
-    const tests: ((spelling: Spelling) => boolean)[] = [
-      ({ record }) => record.unitCode === code,
-      ({ record }) => record.plantCode === code,
-      ({ unitKeys }) => unitKeys.some((key) => keys.has(key)),
-      ({ plantKeys }) => plantKeys.some((key) => keys.has(key)),
-      ({ words }) => isNamed(words),
-      ({ placeWords }) => isNamed(placeWords),
-    ];
-    for (const [i, test] of tests.entries()) {
-      const codes = new Set(spellings.filter(test).flatMap(({ record }) => codesOf(record)));
+  /** What the unit codes that each test finds come to. Takes no more of them than it needs. */
+  const decide = (found: Iterable<ReadonlySet<string>>): Match => {
+    let i = 0;
+    let idle: Match | undefined;
+    for (const codes of found) {
+      const isByCode = i++ < 2;
       const units = [...codes]
         .flatMap((each) => newestOf(each) ?? [])
         .sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true }));
       if (units.length === 0) continue;
-      if (i < 2) return { kind: 'units', units };
+      if (isByCode) return { kind: 'units', units };
 
       const plants = [...Map.groupBy(units, plantOf).values()];
       const working = plants.filter((plant) => plant.some(canProduce));
       const fitting = working.length > 0 ? working : plants;
-      return { kind: fitting.length === 1 ? 'units' : 'ambiguous', units: fitting.flat() };
+      const match: Match = {
+        kind: fitting.length === 1 ? 'units' : 'ambiguous',
+        units: fitting.flat(),
+      };
+      if (!units.every(isPlantOnly)) return (match.kind === 'ambiguous' && idle) || match;
+      idle ??= match;
     }
-    return { kind: 'none' };
+    return idle ?? { kind: 'none' };
   };
 
+  const matchAmong = (some: readonly Spelling[], input: string): Match =>
+    decide(
+      testsFor(input)
+        .values()
+        .map((test) => new Set(some.filter(test).flatMap(({ record }) => codesOf(record)))),
+    );
+  const match: UnitMatcher['match'] = (input) => matchAmong(spellings, input);
+
   // Plants that share a word with the input. Then, since Italy's registry drops the vowels, plants with its consonants.
+  let byOpening: ReadonlyMap<string, { spelling: Spelling }[]> | undefined;
   const closest: UnitMatcher['closest'] = (input) => {
     const [words = []] = waysToWrite(input);
     const telling = words.filter((word) => word.length > 3 && !WORD_FOR_UNIT.test(word));
+    byOpening ??= Map.groupBy(
+      spellings.flatMap((spelling) =>
+        openingsOf(spelling).map((opening) => ({ opening, spelling })),
+      ),
+      ({ opening }) => opening,
+    );
+    const nearby = (word: string) =>
+      (byOpening?.get(openingOf([word])) ?? []).map(({ spelling }) => spelling);
     const found = telling.flatMap((word) => {
-      const named = match(word);
+      const named = matchAmong(nearby(word), word);
       return named.kind === 'none' ? [] : named.units;
     });
     if (found.length === 0) {
       const frames = telling.map(consonantsOf).filter((frame) => frame.length > 3);
       const isLike = ({ words: own }: Spelling) =>
-        own.some((word) => frames.some((frame) => consonantsOf(word).includes(frame)));
+        own.map(consonantsOf).some((word) => frames.some((frame) => word.includes(frame)));
       found.push(...spellings.filter(isLike).map(({ record }) => record));
     }
     return [...new Set(found.map((record) => record.plantName ?? nameOf(record)))].slice(0, 3);
   };
 
   return { closest, match };
+}
+
+/** The ways to look for a name, in the order they are tried. The first two are by code. */
+function testsFor(input: string): ((spelling: Spelling) => boolean)[] {
+  const code = input.trim().toUpperCase();
+  const keys = new Set(waysToAsk(input).map((words) => words.join('')));
+  keys.delete('');
+  const isNamed = wordFilter(input);
+  return [
+    ({ record }) => record.unitCode === code,
+    ({ record }) => record.plantCode === code,
+    ({ unitKeys }) => unitKeys.some((key) => keys.has(key)),
+    ({ plantKeys }) => plantKeys.some((key) => keys.has(key)),
+    ({ words }) => isNamed(words),
+    ({ placeWords }) => isNamed(placeWords),
+  ];
 }
 
 /** A name's words as they are compared, once for each way its letters are written. */
@@ -127,6 +158,22 @@ function waysToAsk(input: string): string[][] {
     const isShorter = rest.length < words.length && !rest.every((word) => UNIT_NUMBER.test(word));
     return isShorter ? [words, rest] : [words];
   });
+}
+
+/** The first four letters of words that run on, which are all that a word of more letters needs to find a name. */
+function openingOf(words: readonly string[]): string {
+  let text = '';
+  for (let i = 0; i < words.length && text.length < 4; i++) text += words[i];
+  return text.slice(0, 4);
+}
+
+/** How a spelling's codes and names begin at each of their words. */
+function openingsOf({ placeWords, record, words }: Spelling): string[] {
+  const codes = [record.unitCode, record.plantCode ?? ''].map((code) =>
+    openingOf([code.toLowerCase()]),
+  );
+  const names = [words, placeWords].flatMap((own) => own.map((_, i) => openingOf(own.slice(i))));
+  return [...new Set([...codes, ...names])];
 }
 
 const consonantsOf = (word: string): string => word.replace(/[aeiouy]/g, '');
@@ -159,7 +206,8 @@ export function nameOf({ plantName, unitCode, unitName }: UnitRecord): string {
 /** For a name that finds nothing: a sentence with the plants whose names are nearest, or nothing. Starts with a space. */
 export function closestPlants(units: Pick<UnitIndex, 'closest'>, name: string): string {
   const closest = units.closest(name);
-  return closest.length > 0 ? ` The closest plant names are ${closest.join(', ')}.` : '';
+  if (closest.length === 0) return '';
+  return ` The closest plant ${closest.length === 1 ? 'name is' : 'names are'} ${closest.join(', ')}.`;
 }
 
 /** Whether a record stands for a plant that lists no units. The registry gives such a plant's capacity and no more. */

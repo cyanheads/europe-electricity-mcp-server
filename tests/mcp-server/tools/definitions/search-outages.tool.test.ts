@@ -73,6 +73,7 @@ describe('published outages', () => {
     expect(data.totals.largest_units[0]).toEqual({
       unit: 'PALUEL 1',
       code: '17W100P100P0139E',
+      area: 'FR',
       fuel: 'nuclear',
       notices: 1,
       installed_mw: 1330,
@@ -539,6 +540,7 @@ describe('a search', () => {
         {
           unit: 'Alpha A',
           code: 'U-ALPHA-A',
+          area: 'DE_LU',
           fuel: 'gas',
           notices: 2,
           installed_mw: 500,
@@ -550,6 +552,7 @@ describe('a search', () => {
         {
           unit: 'Alpha B',
           code: 'U-ALPHA-B',
+          area: 'DE_LU',
           fuel: 'gas',
           notices: 1,
           installed_mw: 300,
@@ -558,6 +561,69 @@ describe('a search', () => {
           expected_end: '2026-12-24T06:00:00+01:00',
         },
       ],
+    });
+  });
+
+  describe('over more than one day', () => {
+    it('gives the energy lost on each of them, in the area’s own time', async () => {
+      const answer = await search({
+        areas: ['Germany'],
+        fuels: ['gas'],
+        from: '2026-12-23',
+        to: '2026-12-25',
+      });
+      const { totals } = answer.data;
+      // Days run from 23:00Z. Alpha A loses 400 MW, and 500 from 00:00Z to 12:00Z on the 24th. Alpha B loses 300 MW from
+      // 00:00Z on the 23rd to 05:00Z on the 24th: 23 hours of one day and 6 of the next.
+      expect(totals.by_day).toEqual([
+        { date: '2026-12-23', unavailable_mwh: 9600 + 6900 },
+        { date: '2026-12-24', unavailable_mwh: 10_800 + 1800 },
+        { date: '2026-12-25', unavailable_mwh: 9600 },
+      ]);
+      expect(totals.by_fuel).toMatchObject([{ fuel: 'gas', unavailable_mwh: 38_700 }]);
+      expect(missingFromText(answer)).toEqual([]);
+    });
+
+    it('gives 0 for a day on which nothing was lost', async () => {
+      const { data } = await search({ areas: ['Finland'], from: '2026-12-23', to: '2026-12-25' });
+      // 160 MW from 06:00 on the 24th.
+      expect(data.totals.by_day).toEqual([
+        { date: '2026-12-23', unavailable_mwh: 0 },
+        { date: '2026-12-24', unavailable_mwh: 2880 },
+        { date: '2026-12-25', unavailable_mwh: 3840 },
+      ]);
+    });
+
+    it('adds up areas by their own dates', async () => {
+      const args = { from: '2026-12-24', to: '2026-12-25' };
+      const { data } = await search({ areas: ['Finland', 'Germany'], ...args });
+      // 24th: Alpha 12,600, Beta 400 MW for 24 hours, Hanasaari 2,880. 25th: Alpha A and Beta 9,600 each, Hanasaari 3,840.
+      expect(data.totals.by_day).toEqual([
+        { date: '2026-12-24', unavailable_mwh: 25_080 },
+        { date: '2026-12-25', unavailable_mwh: 23_040 },
+      ]);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['on one day', DAY24],
+      ['at one moment', NOW],
+      ['where no loss is known', { areas: ['NL'], from: '2026-12-23', to: '2026-12-24' }],
+      ['for borders', { kind: 'transmission', from: '2026-12-23', to: '2026-12-24' }],
+      // Its days would all read 0.
+      ['with a month that has no file', { from: '2026-10-20', to: '2026-12-24' }],
+    ])('is not broken down %s', async (_what, args) => {
+      const { data } = await search({ areas: ['DE'], ...args });
+      expect(data.totals.notices).toBeGreaterThan(0);
+      expect(data.totals).not.toHaveProperty('by_day');
+    });
+
+    it('is not broken down before every file is loaded', async () => {
+      const args = { areas: ['DE'], from: '2026-12-23', to: '2026-12-24' };
+      expect((await search(args)).data.totals.by_day).toHaveLength(2);
+      tools.setFile({ dataset: 'units', period: 'all' }, 'loading');
+      const { data } = await search(args);
+      expect(data.outcome).toBe('loading');
+      expect(data.totals).not.toHaveProperty('by_day');
     });
   });
 
@@ -707,7 +773,7 @@ describe('a search', () => {
     it('that leave nothing are named with what each alone keeps out', async () => {
       const { data } = await search({ areas: ['DE'], ...NOW, type: 'planned', text: 'turbine' });
       expect(data.notice).toBe(
-        'None of the 3 notices in force at this moment in these areas matches type and text. There are 1 without type, 1 without text. The commonest comments of these, in the operators\' words: "' +
+        'None of the 3 notices in force at this moment in these areas matches type and text. There is 1 without type, 1 without text. The commonest comments of these, in the operators\' words: "' +
           COMMENT +
           '" (1).',
       );
@@ -728,7 +794,7 @@ describe('a search', () => {
         asset: 'Beta 1',
         text: 'zebra',
       });
-      expect(wordless.notice).toMatch(/There are 1 without text\. None of them has a comment\.$/);
+      expect(wordless.notice).toMatch(/There is 1 without text\. None of them has a comment\.$/);
     });
 
     it.each<[string, Record<string, unknown>, boolean]>([
@@ -760,14 +826,31 @@ describe('a search', () => {
       );
       const unknown = await search({ areas: ['DE'], ...NOW, asset: 'Gamma' });
       expect(unknown.data.notice).toContain('The registry has no plant or unit called "Gamma"');
-      expect(unknown.data.notice).toContain('eurogrid_get_installed_capacity');
+      expect(unknown.data.notice).toMatch(
+        /Lines and cables are found with kind "transmission" or "offshore_grid"\. .*eurogrid_get_installed_capacity/,
+      );
+      expect(known.data.notice).not.toContain('Lines and cables');
       const misspelt = await search({ areas: ['DE'], ...NOW, asset: 'Alfa Kraftwerk' });
-      expect(misspelt.data.notice).toContain('The closest plant names are Kraftwerk Alpha.');
+      expect(misspelt.data.notice).toContain('The closest plant name is Kraftwerk Alpha.');
+    });
+
+    it('lead from the name of a cable to the kind that has it', async () => {
+      // Whether there are notices of plants in the area or not.
+      for (const areas of [['DE'], ['Cyprus']]) {
+        const plants = await search({ areas, ...NOW, asset: 'kasso' });
+        expect(plants.data.rows).toEqual([]);
+        expect(plants.data.notice).toContain('The registry has no plant or unit called "kasso"');
+        expect(plants.data.notice).toContain('kind "transmission" or "offshore_grid"');
+      }
+      const cables = await search({ kind: 'transmission', ...NOW, asset: 'kasso' });
+      expect(idsOf(cables)).toEqual(['DK-DE']);
+      const none = await search({ kind: 'transmission', ...NOW, asset: 'Atlantis' });
+      expect(none.data.notice).not.toContain('The registry has');
     });
 
     it('do not say that of a plant whose notice another filter leaves out', async () => {
       const { data } = await search({ areas: ['DE_LU'], ...NOW, asset: 'Beta 1', type: 'planned' });
-      expect(data.notice).toContain('There are 1 without type');
+      expect(data.notice).toContain('There is 1 without type');
       expect(data.notice).not.toContain('The registry has');
     });
 
@@ -788,6 +871,37 @@ describe('a search', () => {
       expect(error?.hint).toContain(`kind "${kind}"`);
       expect(text).toContain(`kind "${kind}"`);
       expect((await search({ ...args, kind })).error).toBeUndefined();
+    });
+
+    it.each<[Record<string, unknown>, string]>([
+      [{ counterpart: 'NL' }, 'Drop counterpart, or call again with kind "transmission".'],
+      [
+        { kind: 'transmission', fuels: ['gas'], min_unavailable_mw: 1 },
+        'Drop fuels and min_unavailable_mw, or call again with kind "generation".',
+      ],
+      [
+        { kind: 'offshore_grid', type: 'forced' },
+        'Drop type, or call again with kind "generation" or "transmission".',
+      ],
+      [
+        { kind: 'offshore_grid', counterpart: 'NL', type: 'forced' },
+        'Drop counterpart and type, or call again with kind "transmission".',
+      ],
+      [{ kind: 'offshore_grid', counterpart: 'NL', fuels: ['gas'] }, 'Drop counterpart and fuels.'],
+      // The kind that has the one refused doesn't have the other.
+      [{ counterpart: 'NL', fuels: ['gas'] }, 'Drop counterpart.'],
+      [{ kind: 'transmission', counterpart: 'NL', fuels: ['gas'] }, 'Drop fuels.'],
+    ])('are refused for %j with a way on that works', async (args, hint) => {
+      const { error } = await search({ ...NOW, ...args });
+      expect(error?.reason).toBe('filter_not_supported');
+      expect(error?.hint).toBe(hint);
+      const [drop = '', ...kinds] = hint.split(', or call again with ');
+      const dropped = drop.match(/\w+(?= and|\.|$)/g)?.map((name) => [name, undefined]) ?? [];
+      const kept = await search({ ...NOW, ...args, ...Object.fromEntries(dropped) });
+      expect(kept.error).toBeUndefined();
+      for (const [, kind] of kinds.join().matchAll(/"(\w+)"/g)) {
+        expect((await search({ ...NOW, ...args, kind })).error).toBeUndefined();
+      }
     });
 
     it('refuse a fuel that does not exist and list those that do', async () => {
@@ -867,6 +981,22 @@ describe('a search', () => {
       expect(answer.data.totals).toEqual({ notices: 4 });
       expect(tools.loaded).not.toContain('units all');
       expect(missingFromText(answer)).toEqual([]);
+    });
+
+    it('says which way the capacity of a border row goes, where there is one', async () => {
+      const direction =
+        'Each row with remaining_transfer_mw is one direction of a border: it is what can still flow from area to counterpart.';
+      const { data } = await search({ kind: 'transmission', ...NOW });
+      expect(data.notes.filter((note: string) => note === direction)).toHaveLength(1);
+      const others = [
+        { kind: 'transmission', ...NOW, asset: 'Ganderkesee' },
+        { kind: 'transmission', ...NOW, areas: ['Portugal'] },
+        { kind: 'offshore_grid', ...NOW },
+        NOW,
+      ];
+      for (const args of others) {
+        expect((await search(args)).data.notes).not.toContain(direction);
+      }
     });
 
     it('gives the wind power still fed in over an offshore link', async () => {
@@ -1119,6 +1249,44 @@ describe('a search', () => {
     });
   });
 
+  it('is partial over a window that begins before the first file, with no day at 0', async () => {
+    tools.store({
+      files: [{ dataset: 'generation_outages', period: '2011-10' }],
+      notices: [
+        generation('EARLY', [step('2011-10-02T00:00Z', '2011-10-03T00:00Z', 0)], {
+          area: eicOf('DE_AT_LU'),
+          assetCodes: 'U-ALPHA-A',
+          month: '2011-10',
+        }),
+      ],
+    });
+    const { data } = await search({ areas: ['DE_AT_LU'], from: '2011-09-20', to: '2011-10-05' });
+    expect(data.outcome).toBe('partial');
+    expect(data.notes).toEqual([
+      'Outages of power plants and generating units: the published data begins in 2011-10.',
+    ]);
+    expect(data.totals.by_fuel).toMatchObject([{ fuel: 'gas', unavailable_mwh: 12_000 }]);
+    expect(data.totals).not.toHaveProperty('by_day');
+  });
+
+  it('is partial from before the first file on, too, where months without a notice have no file', async () => {
+    const window = { from: '2014-12-20', to: '2015-01-05' };
+    const { data } = await search({ areas: ['DE'], kind: 'offshore_grid', ...window });
+    expect(data).toMatchObject({ outcome: 'partial', total_rows: 0 });
+  });
+
+  it.each([
+    ['plants', 'generation'],
+    ['Power plants', 'generation'],
+    ['interconnectors', 'transmission'],
+    ['cross-border', 'transmission'],
+    ['offshore', 'offshore_grid'],
+  ])('reads the kind "%s" as %s', async (word, kind) => {
+    const expected = await search({ ...NOW, kind });
+    expect(expected.error).toBeUndefined();
+    expect((await search({ ...NOW, kind: word })).data).toEqual(expected.data);
+  });
+
   it('stages every notice for SQL, whatever the page', async () => {
     const answer = await search({ areas: ['DE'], ...NOW, limit: 1, stage: true });
     const { staged } = answer.data;
@@ -1131,6 +1299,7 @@ describe('a search', () => {
     expect(data.rows[0]).toEqual({
       start_utc: '2026-12-20 00:00:00',
       start_local: '2026-12-20T01:00:00+01:00',
+      end_utc: '2026-12-28 00:00:00',
       notice_id: 'ALPHA-1',
       also_filed_as: null,
       version: 1,
@@ -1351,6 +1520,7 @@ describe('notices of other shapes', () => {
     const COLUMNS = [
       'start_utc TIMESTAMP',
       'start_local VARCHAR',
+      'end_utc TIMESTAMP',
       'notice_id VARCHAR',
       'also_filed_as VARCHAR',
       'version INTEGER',
@@ -1380,7 +1550,7 @@ describe('notices of other shapes', () => {
     expect(await columnsOf(plain)).toEqual(COLUMNS);
 
     const steps = await staged({ areas: ['FI'], ...DAY24, include_segments: true });
-    expect(await columnsOf(steps)).toEqual(COLUMNS.toSpliced(24, 0, 'segments VARCHAR'));
+    expect(await columnsOf(steps)).toEqual(COLUMNS.toSpliced(25, 0, 'segments VARCHAR'));
     const { data } = await tools.call(dataframeQuery, {
       sql: `SELECT available_mw, segments FROM ${steps} WHERE notice_id = 'FI-ALL-WEEK'`,
     });

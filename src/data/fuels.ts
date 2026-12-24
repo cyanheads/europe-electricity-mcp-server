@@ -45,6 +45,10 @@ export const FUELS: readonly FuelInfo[] = [
   { name: 'wind_onshore', publishedAs: 'Wind Onshore', groups: ['wind', 'renewable'] },
 ];
 
+/** For the description of a `fuels` input: "coal" and "gas" together still leave a fuel out. */
+export const COAL_AND_GAS =
+  '"coal" is hard coal and lignite, "gas" is natural gas; gas from coke ovens and steelworks is "coal_gas", in neither.';
+
 /** Everyday words for a fuel or group, both sides folded. */
 const SYNONYMS = new Map([
   ['batteries', 'energystorage'],

@@ -112,7 +112,7 @@ export const seriesEnvelopeFields = {
     .array(
       z
         .object({
-          area: z.string().describe('Code of the area, counterpart or unit.'),
+          area: z.string().describe('Code of the area or counterpart.'),
           dataset: z.string().describe('Dataset id.'),
           outcome: outcome.describe('As above, for this series.'),
           interval_minutes: z
@@ -120,12 +120,19 @@ export const seriesEnvelopeFields = {
             .int()
             .nullable()
             .describe('Newest published interval length; null when nothing is published.'),
-          intervals_expected: z.number().int().describe('Intervals in the window.'),
+          intervals_expected: z
+            .number()
+            .int()
+            .describe(
+              'Intervals in the window. While nothing is published that shows their length, hours are counted, or for daily and weekly data days and weeks.',
+            ),
           intervals_present: z.number().int().describe('Those with a value.'),
           newest: z
             .string()
             .nullable()
-            .describe('Start of the newest published interval, inside the window or not.'),
+            .describe(
+              'Start of the newest interval with a value in the months read for this answer; null when they hold none.',
+            ),
           gaps: z
             .array(
               z
@@ -213,6 +220,7 @@ export const unitLossSchema = z
   .object({
     unit: z.string().describe('Unit or plant name, as filed.'),
     code: z.string().describe('EIC code.'),
+    area: z.string().describe('Area code.'),
     fuel: z.string().describe('Fuel.'),
     notices: z
       .number()

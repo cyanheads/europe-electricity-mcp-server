@@ -5,7 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import type { ColumnType } from '@cyanheads/mcp-ts-core/canvas';
-import { FUELS, resolveFuels } from '@/data/fuels.js';
+import { COAL_AND_GAS, FUELS, resolveFuels } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
 import {
@@ -43,7 +43,7 @@ import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.
 import { getServices } from '@/services/app-services.js';
 import type { SeriesColumn } from '@/services/cache/cache-db.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower, roundShare } from '@/services/rounding.js';
 import { aggregate } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
@@ -178,7 +178,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
       'actual is measured output. wind_solar_forecast is what operators expected for wind and solar.',
     ),
     fuels: listInput(
-      'Fuels or groups to return, such as "solar", "nuclear", "gas", "wind", "hydro", "coal", "renewable". Shares still count every fuel. Default: all.',
+      `Fuels or groups to return, such as "solar", "nuclear", "gas", "wind", "hydro", "coal", "renewable". ${COAL_AND_GAS} Shares still count every fuel. Default: all.`,
     ),
     ...windowInputs({
       clock: "the area's own time",
@@ -228,8 +228,11 @@ export const getGeneration = tool('eurogrid_get_generation', {
 
     const { ensured, results } = await withFiles(ctx, files, async (ensured, read) => {
       const results: AreaGeneration[] = [];
+      const files = filesRead([...call.searched, ensured]);
       for (const area of call.areas) {
-        results.push(await readArea(area, { read, signal: ctx.signal, source: input.source }));
+        results.push(
+          await readArea(area, { files, read, signal: ctx.signal, source: input.source }),
+        );
       }
       return { ensured, results };
     });
@@ -334,7 +337,7 @@ interface FuelSeries {
 interface AreaGeneration {
   /** In the order of `FUELS`, with every fuel published in the months of the window. */
   fuels: FuelSeries[];
-  /** Start of the newest published interval, inside the window or not. */
+  /** Start of the newest interval with a value in the files read, inside the window or not. */
   newest: number | null;
   source: Source;
   /** The sum of the fuels that have a value, NaN where none has. */
@@ -346,7 +349,12 @@ interface AreaGeneration {
 /** Reads an area in one slice and lays its fuels out in one slice each, since a year of all of them takes too long for one. */
 async function readArea(
   window: AreaWindow,
-  { read, signal, source }: { read: ReadSlice; signal: AbortSignal; source: Source },
+  {
+    files,
+    read,
+    signal,
+    source,
+  }: { files: readonly FileKey[]; read: ReadSlice; signal: AbortSignal; source: Source },
 ): Promise<AreaGeneration> {
   const { record, span } = window;
   const { columns, dataset } = SOURCES[source];
@@ -355,7 +363,7 @@ async function readArea(
   const months = await eachSlice(wholeMonths(span), signal, (month) =>
     read((db) => readSeries(db, { dataset, columns, areas, span: month })),
   );
-  const newest = read((db) => newestInterval(db, { dataset, columns: [main], areas }));
+  const newest = read((db) => newestInterval(db, { dataset, columns: [main], areas }, files));
   const stored = months.flat();
   const grid = toTimeline(stored, span);
 

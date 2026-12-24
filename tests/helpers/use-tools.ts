@@ -57,6 +57,8 @@ export interface Tools {
   setFile(file: FileKey, state: FileState): void;
   /** Sets the platform's announcements for the rest of the test, or an error for a page that can't be read. */
   setIssues(issues: readonly KnownIssue[] | McpError): void;
+  /** Adds rows to the cache, for the rest of the `describe`: what other calls have left there. */
+  store(seed: Seed): void;
 }
 
 /**
@@ -70,13 +72,14 @@ export function useTools(seed: Seed, opts: { canvas?: boolean; now: string }): T
   const nameOf = ({ dataset, period }: FileKey) => `${dataset} ${period}`;
   let issues: readonly KnownIssue[] | McpError = [];
   let dir = '';
+  let path = '';
   let services: ServiceSet;
 
   beforeAll(async () => {
     // The canvas loads its native module on first use, which is no part of what a test waits for.
     if (opts.canvas) await import('@duckdb/node-api');
     dir = mkdtempSync(join(tmpdir(), 'eurogrid-tools-'));
-    const path = join(dir, 'cache-v1.db');
+    path = join(dir, 'cache-v1.db');
     seedCache(path, seed);
     const db = openCache(path, { reader: true });
     const units = createUnitIndex(readUnits(db));
@@ -151,5 +154,6 @@ export function useTools(seed: Seed, opts: { canvas?: boolean; now: string }): T
     setIssues(next) {
       issues = next;
     },
+    store: (more) => void seedCache(path, more),
   };
 }

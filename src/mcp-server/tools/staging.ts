@@ -16,6 +16,8 @@ const START_COLUMNS: ColumnSchema[] = [
   { name: 'start_utc', type: 'TIMESTAMP' },
   { name: 'start_local', type: 'VARCHAR' },
 ];
+/** Follows them where the sources have an `end`. */
+const END_COLUMN: ColumnSchema = { name: 'end_utc', type: 'TIMESTAMP' };
 
 /** The columns a row can fill besides `start`: its fields, with `end` as `end_local`, and those of a nested object as `parent_child`. */
 export type StagedColumn<R> = {
@@ -75,7 +77,11 @@ export async function stageWindow<R extends { start: string }>(
   return await canvas.stage(ctx, {
     tool,
     arguments: { ...asked, ...envelope.window },
-    columns: [...START_COLUMNS, ...schema],
+    columns: [
+      ...START_COLUMNS,
+      ...(sources.some(({ end }) => end !== undefined) ? [END_COLUMN] : []),
+      ...schema,
+    ],
     rowCount,
     rows: tableRows(
       sources,
@@ -104,6 +110,8 @@ function* tableRows<R extends { start: string }>(
       const { start: local, ...fields } = source.row(i);
       const cells = new Map(Object.entries(fields).flatMap(flatten));
       const row: Record<string, unknown> = { start_utc: start * 1000, start_local: local };
+      const end = source.end?.[i];
+      if (end !== undefined) row[END_COLUMN.name] = end * 1000;
       for (const name of names) row[name] = cells.get(name);
       yield row;
     }

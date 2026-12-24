@@ -98,6 +98,15 @@ describe('a window', () => {
   });
 });
 
+it('without an end finds an area recent by its load, whether or not a forecast is there', async () => {
+  const { data } = await tools.call(getLoad, { areas: ['FR'] });
+  expect(data.coverage).toMatchObject([
+    { dataset: 'load', outcome: 'complete' },
+    { dataset: 'load_forecast', outcome: 'missing_upstream', newest: null },
+  ]);
+  expect(data.notes).toEqual([]);
+});
+
 describe('a window without an end, while the file with the newest values is not there', () => {
   // November holds the last days of every series; what December holds is what the server doesn't know yet.
   const START = '2026-11-28T23:00Z';

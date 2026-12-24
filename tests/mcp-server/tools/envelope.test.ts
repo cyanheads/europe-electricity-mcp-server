@@ -9,6 +9,7 @@ import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
 import { getFlows } from '@/mcp-server/tools/definitions/get-flows.tool.js';
 import { getGeneration } from '@/mcp-server/tools/definitions/get-generation.tool.js';
+import { getHydroStorage } from '@/mcp-server/tools/definitions/get-hydro-storage.tool.js';
 import { getImbalancePrices } from '@/mcp-server/tools/definitions/get-imbalance-prices.tool.js';
 import { getLoad } from '@/mcp-server/tools/definitions/get-load.tool.js';
 import { getPriceDrivers } from '@/mcp-server/tools/definitions/get-price-drivers.tool.js';
@@ -84,6 +85,48 @@ describe('the files of an answer', () => {
     expect(data.notes).toContain(
       'Day-ahead and intraday prices, 2026-07, could not be loaded: The download was cut off.',
     );
+  });
+});
+
+describe('an area that never publishes what was asked for', () => {
+  const WHERE = (dataset: string) =>
+    `For the areas that do, call eurogrid_list_reference with topic "areas" and filter "${dataset}".`;
+
+  it('is named once, with the call that lists the areas that do', async () => {
+    const { data } = await tools.call(getHydroStorage, { areas: ['Germany'] });
+    expect(data.outcome).toBe('not_reported');
+    expect(data.notes).toEqual([
+      `Germany doesn't publish "Energy stored in reservoirs and hydro storage plants, by week". ${WHERE('hydro_storage')}`,
+    ]);
+    const list = await tools.call(listReference, { topic: 'areas', filter: 'hydro_storage' });
+    const codes = list.data.entries.map(({ code }: { code: string }) => code);
+    expect(codes).toContain('NO');
+    expect(codes).not.toContain('DE');
+  });
+
+  it('shares its note with the others of the answer', async () => {
+    const answer = await tools.call(getPrices, { areas: ['Iceland', 'Georgia', 'DE-LU'], ...day });
+    expect(answer.data.notes).toEqual([
+      `Iceland and Georgia don't publish "Day-ahead and intraday prices". ${WHERE('prices')}`,
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('is left to the note that names its country where that publishes it', async () => {
+    const { data } = await tools.call(getImbalancePrices, { areas: ['DE_50HzT'], ...day });
+    expect(data.notes.filter((note: string) => note.includes('publish "'))).toEqual([
+      'DE_50HzT (50Hertz control area) doesn\'t publish "Imbalance prices" now. "Germany" does.',
+    ]);
+  });
+
+  it('is not told apart from the others while files are loading', async () => {
+    tools.setFile({ dataset: 'flows', period: '2026-07' }, 'loading');
+    const { data } = await tools.call(getFlows, {
+      area: 'Cyprus',
+      from: '2026-07-02',
+      to: '2026-07-02',
+    });
+    expect(data).toMatchObject({ outcome: 'loading', notes: [] });
   });
 });
 

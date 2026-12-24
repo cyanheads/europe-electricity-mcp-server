@@ -637,13 +637,19 @@ describe('a day on which something is missing', () => {
   });
 
   it.each([
-    ['Ireland', 'IE_SEM', 'the load forecast'],
-    ['NO2NSL', 'NO2NSL', 'the load forecast, the wind and solar forecast, the net position'],
-  ])('tells for %s what the zone never publishes from what is late', async (area, code, names) => {
+    ['Ireland', ['Day-ahead load forecast']],
+    [
+      'NO2NSL',
+      ['Day-ahead load forecast', 'Wind and solar generation forecasts', 'Scheduled net positions'],
+    ],
+  ])('tells for %s what the zone never publishes from what is late', async (area, titles) => {
     const { data } = await tools.call(getPriceDrivers, { area, ...tuesday });
     expect(data.price.mean).toBe(77);
-    expect(data.notes).toContain(`Not published for ${code}: ${names}.`);
-    expect(data.notes.join()).not.toContain('absent from the platform');
+    const said = data.notes.flatMap(
+      (note: string) => /doesn't publish "([^"]+)"\./.exec(note)?.[1] ?? [],
+    );
+    expect(said).toEqual(titles);
+    expect(data.notes.join()).not.toMatch(/absent from the platform|Not published for/);
   });
 
   it('gives no mean over a gap, and names the field', async () => {
@@ -728,9 +734,7 @@ describe('a day on which something is missing', () => {
     expect(error?.message).toMatch(
       /^"Norway" has 6 price zones and no price of its own: NO1 \(.+\), NO2 \(.+\), /,
     );
-    expect(error?.hint).toBe(
-      'Call again with one of the zone codes listed in the message, for example NO2 for southern Norway.',
-    );
+    expect(error?.hint).toBe('Call again with one of the zone codes listed in the message.');
     expect(text).toContain('NO2NSL');
     const { data } = await tools.call(getPriceDrivers, { area: 'NO2NSL', ...tuesday });
     expect(data.price.mean).toBe(77);

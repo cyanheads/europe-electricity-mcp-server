@@ -172,9 +172,12 @@ export function publishedDates(
  * uses, as in `Bosnia and Herz. (BA)`.
  */
 export function areaNamed(input: string): AreaRecord | undefined {
-  const [, before, within] = /^(.*\S)\s*\((.+)\)\s*$/su.exec(input) ?? [];
+  const label = input.trimEnd();
+  const open = label.lastIndexOf('(');
+  const before = label.slice(0, Math.max(open, 0)).trimEnd();
+  const within = label.slice(open + 1, -1);
   const whole = areaSpelled(input);
-  if (whole || before === undefined || within === undefined) return whole;
+  if (whole || !label.endsWith(')') || before === '' || within === '') return whole;
   const outer = areaSpelled(before);
   const inner = areaSpelled(within);
   const isCode = inner !== undefined && nameKey(within) === nameKey(inner.code);

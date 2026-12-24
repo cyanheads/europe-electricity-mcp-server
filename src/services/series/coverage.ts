@@ -19,9 +19,10 @@ import type {
 const WEEK = 7 * 86_400;
 
 /**
- * `pending` is true while a file of the window is still loading; `newest` is the start of the newest published interval;
- * `column` is what `dueAt()` takes. Absent intervals are gaps only once it is known that they are absent: an entry that is
- * `loading` lists none. One that is `not_reported` expects no intervals, so nothing in it is missing.
+ * `pending` is true while a file of the window is still loading; `newest` is the start of the newest interval with a value in
+ * the files the answer is made from; `column` is what `dueAt()` takes. Absent intervals are gaps only once it is known that
+ * they are absent: an entry that is `loading` lists none. One that is `not_reported` expects no intervals, so nothing in it is
+ * missing.
  *
  * The area table knows datasets, not columns: Great Britain's net positions, for one, only come as `total`. Pass the `files`
  * that were read where `newest` looks for one such column, and an area without a value in any of them doesn't report it.

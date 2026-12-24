@@ -19,6 +19,7 @@ const services = createServices(
 const calls = [];
 for (let call = 0; call < 2; call++) {
   using ensured = await services.loader.ensure([{ dataset: 'prices', period: '2026-07' }], {
+    budgetMs: 30_000,
     signal: new AbortController().signal,
   });
   calls.push({ ready: ensured.ready, pending: ensured.pending });

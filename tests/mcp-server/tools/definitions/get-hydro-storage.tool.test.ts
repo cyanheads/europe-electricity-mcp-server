@@ -258,9 +258,7 @@ describe('areas of several clocks and habits', () => {
 
   it('without a recent week come with the advice to name a window', async () => {
     const { coverage, notes } = await readOther({ areas: ['Sweden'] });
-    expect(notes).toEqual([
-      expect.stringMatching(/^Nothing recent is published for SE\. Pass from and to/),
-    ]);
+    expect(notes).toEqual(['Nothing recent is published for SE. Ask for an earlier time.']);
     expect(coverage).toMatchObject([{ interval_minutes: null, newest: null }]);
   });
 

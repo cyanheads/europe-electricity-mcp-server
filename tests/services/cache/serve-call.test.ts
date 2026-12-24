@@ -146,11 +146,11 @@ describe('reading files', () => {
     expect(use).toHaveBeenCalledTimes(1);
   });
 
-  it('waits 45 seconds from the start of the call, however many times it loads', async () => {
+  it('waits 30 seconds from the start of the call, however many times it loads', async () => {
     publish('2026-12', ['A', '2026-12-07 12:00', 12]);
     const ctx = createMockContext();
     platform().hold('login');
-    await vi.advanceTimersByTimeAsync(40_000);
+    await vi.advanceTimersByTimeAsync(25_000);
     const pending = () => withFiles(ctx, [DECEMBER], (ensured) => ensured.pending);
     expect(await runClock(pending())).toMatchObject({ ms: 5000, result: { value: [DECEMBER] } });
     await vi.advanceTimersByTimeAsync(10_000);
@@ -208,6 +208,13 @@ describe('the newest published interval', () => {
   it('is read from the last month too for an area this one lacks', async () => {
     expect(await newest('A', 'B')).toEqual({ A: '2026-12-24T03:00', B: '2026-11-30T22:00' });
     expect(downloads()).toEqual(['2026_11', '2026_12']);
+  });
+
+  it('is the same with the last month stored already', async () => {
+    await withFiles(createMockContext(), [load('2026-11')], () => {});
+    // Areas nobody named are not worth a second month, so what it holds isn't found by chance either.
+    expect(await newest()).toEqual({ A: '2026-12-24T03:00' });
+    expect(await newest('A', 'B')).toEqual({ A: '2026-12-24T03:00', B: '2026-11-30T22:00' });
   });
 
   it('is absent for an area with nothing since, stored older files or not', async () => {

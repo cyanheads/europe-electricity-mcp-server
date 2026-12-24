@@ -44,7 +44,7 @@ import {
 import { getServices } from '@/services/app-services.js';
 import type { EnsureResult } from '@/services/cache/loader.js';
 import { newestInterval, readLoadRanges, readSeries } from '@/services/cache/reader.js';
-import { withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower } from '@/services/rounding.js';
 import { aggregate } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
@@ -248,6 +248,12 @@ async function measuredLoad(ctx: Context, input: Input): Promise<LoadAnswer> {
       read((db) => {
         const { record, span } = window;
         const only = [record.eic];
+        const newestOf = (series: typeof LOAD | typeof FORECAST) =>
+          newestInterval(
+            db,
+            { ...series, areas: only },
+            filesRead([...call.searched, ensured]),
+          ).get(record.eic)?.from ?? null;
         const load = readSeries(db, { ...LOAD, areas: only, span });
         const forecast = readSeries(db, { ...FORECAST, areas: only, span });
         return {
@@ -255,9 +261,8 @@ async function measuredLoad(ctx: Context, input: Input): Promise<LoadAnswer> {
           grid: toTimeline([...load, ...forecast], span),
           load: toTimeline(load, span),
           forecast: toTimeline(forecast, span),
-          newestLoad: newestInterval(db, { ...LOAD, areas: only }).get(record.eic)?.from ?? null,
-          newestForecast:
-            newestInterval(db, { ...FORECAST, areas: only }).get(record.eic)?.from ?? null,
+          newestLoad: newestOf(LOAD),
+          newestForecast: newestOf(FORECAST),
         };
       }),
     ),
@@ -402,7 +407,8 @@ async function forecastRanges(
     areas: await eachSlice(call.areas, ctx.signal, (window) => {
       const { record, span, zone } = window;
       const until = { from: span.from, to: Math.max(span.to, now + 2 * MAX_DAYS * DAY) };
-      const known = read((db) => readLoadRanges(db, horizon, until, [record.eic]))
+      const from = filesRead([...call.searched, ensured]);
+      const known = read((db) => readLoadRanges(db, horizon, until, from, [record.eic]))
         .map((range) => localRange(range, zone))
         .filter(({ end, max, min }) => end > span.from && !Number.isNaN(max + min));
       return {
@@ -522,7 +528,9 @@ async function lastPublishedDate(
   );
   const zoneOf = new Map(areas.map(({ record }) => [record.eic, record.timeZone]));
   return await withFiles(ctx, files, (ensured, read) => {
-    const ranges = read((db) => readLoadRanges(db, horizon, ahead, [...zoneOf.keys()]));
+    const ranges = read((db) =>
+      readLoadRanges(db, horizon, ahead, filesRead([ensured]), [...zoneOf.keys()]),
+    );
     const dates = ranges.map((range) => {
       const zone = zoneOf.get(range.area) as string;
       return formatLocal(localRange(range, zone).end, zone).slice(0, 10);

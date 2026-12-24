@@ -108,6 +108,33 @@ describe('match', () => {
     expect(find([idle], 'herne')).toEqual(['units', 'Herne Alt']);
   });
 
+  it('goes past a plant without units to the units of its name, and takes it when there are none', () => {
+    const hydro = unit('Fessenheim', 'FESSENHEIM', { plantCode: 'HYDRO', unitCode: 'HYDRO' });
+    const reactors = [1, 2].map((n) => unit(`FESSENHEIM ${n}`, `FESSENHEIM ${n}`));
+    const other = unit('Kembs', 'KEMBS', { plantCode: 'KEMBS', unitCode: 'KEMBS' });
+    const records = [hydro, ...reactors, other];
+    expect(find(records, 'fessenheim')).toEqual([
+      'units',
+      'Fessenheim',
+      'FESSENHEIM 1',
+      'FESSENHEIM 2',
+    ]);
+    expect(find(records, 'Fessenheim 2')).toEqual(['units', 'FESSENHEIM 2']);
+    // Its code can mean nothing else.
+    expect(find(records, 'hydro')).toEqual(['units', 'Fessenheim']);
+    expect(find(records, 'Kembs')).toEqual(['units', 'Kembs']);
+
+    const heat = unit('EC Żerań', 'EC Żerań', { plantCode: 'Z', unitCode: 'Z' });
+    const gas = unit('EC Żerań BGP', 'EC Żerań 2');
+    expect(find([heat, gas], 'EC Zeran')).toEqual(['units', 'EC Żerań', 'EC Żerań BGP']);
+    // Of plants without units, the one with exactly that name.
+    const second = unit('EC Żerań Nowa', 'EC Żerań Nowa', { plantCode: 'EC2', unitCode: 'EC2' });
+    expect(find([heat, second], 'EC Zeran')).toEqual(['units', 'EC Żerań']);
+    // Units of several other plants don't say which one was meant, and the whole name does.
+    const west = unit('EC Żerań West 1', 'EC Żerań West');
+    expect(find([heat, gas, west], 'EC Zeran')).toEqual(['units', 'EC Żerań']);
+  });
+
   it('finds the units of a plant that was once registered without units, by its name and by its code', () => {
     const plant = { plantCode: 'P', plantName: 'Arcos 3' };
     const records = [
@@ -259,6 +286,26 @@ describe('closest', () => {
   it('offers at most three', () => {
     const many = [1, 2, 3, 4].map((n) => unit(`Block ${n}`, `Nordwerk ${'ABCD'[n - 1]}x`));
     expect(createUnitIndex(many).closest('Nordwerk Zz')).toHaveLength(3);
+  });
+
+  it('looks through no more of the registry for a name of many words', () => {
+    let reads = 0;
+    const counted = REGISTRY.map((record) => ({
+      ...record,
+      get unitCode() {
+        reads++;
+        return record.unitCode;
+      },
+    }));
+    const { closest } = createUnitIndex(counted);
+    const readsOf = (name: string) => {
+      reads = 0;
+      expect(closest(name)).toEqual([]);
+      return reads;
+    };
+    readsOf('Atlantis');
+    const ofOne = readsOf('Atlantis');
+    expect(readsOf('Atlantis Lemuria Avalon Thule Camelot Ophir Eldorado Agartha')).toBe(ofOne);
   });
 });
 

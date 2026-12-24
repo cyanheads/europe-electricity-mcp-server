@@ -168,7 +168,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
       ...what,
       resolution,
       ensured: [ensured],
-      searched: [],
+      searched: [ensured],
       defaulted: input.to_week === undefined,
       window: { from: weekLabel(window.from), to: weekLabel(window.to) },
       coverage: await eachSlice(areas, ctx.signal, (area) => ({

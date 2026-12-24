@@ -186,6 +186,10 @@ describe('published prices', () => {
       summary: [{ area: 'DE_LU', auction: 'second', intervals: 96 }],
       notes: [],
     });
+
+    const quarter = { from: '2026-12-19T00:00', to: '2026-12-19T00:15' };
+    const one = await tools.call(getPrices, { areas: ['DE-LU'], ...quarter });
+    expect(one.data.notes).toEqual([note.replace('96 intervals', '1 interval')]);
   });
 
   it('are the main ones in Denmark, whose second sequence only repeats them (T9)', async () => {
@@ -597,7 +601,7 @@ describe('the newest market day', () => {
       const answer = await tools.call(getPrices, { areas: ['FR'], ...day('tomorrow') });
       expect(answer.data).toMatchObject({ outcome: 'not_yet_published', summary: [], rows: [] });
       expect(answer.data.notes).toEqual([
-        'Some prices are not published yet. Day-ahead prices by 15:00 Brussels time on the day before delivery; intraday prices by 13:00 on the day itself.',
+        'Some prices are not published yet. When to expect them: Day-ahead prices by 15:00 Brussels time on the day before delivery; intraday prices by 13:00 on the day itself.',
       ]);
       expect(missingFromText(answer)).toEqual([]);
     });
@@ -628,9 +632,7 @@ describe('the newest market day', () => {
     it('is asked for with a start of its own when nothing recent is published', async () => {
       const { data } = await tools.call(getPrices, { areas: ['ES'] });
       expect(data.outcome).toBe('missing_upstream');
-      expect(data.notes).toContain(
-        'Nothing recent is published for ES. Pass from and to to read an earlier window.',
-      );
+      expect(data.notes).toContain('Nothing recent is published for ES. Ask for an earlier time.');
     });
   });
 });

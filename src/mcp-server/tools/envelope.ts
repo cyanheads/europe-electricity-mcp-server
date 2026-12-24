@@ -83,7 +83,8 @@ export function buildEnvelope({
  * The envelope of a tool that reads time series: the outcome follows from `coverage`, and a missing gap brings the
  * platform's announced problems with it. `defaulted` says that the window ends at the newest published interval, so an area
  * without one gets a note to ask for an earlier window. `searched` has the files that interval was looked up in: the window
- * can end before what one of them, still loading, will hold.
+ * can end before what one of them, still loading, will hold. Datasets that are only read beside them, such as the forecast
+ * of a load, don't bring that note: the area has recent values without them, and its coverage entry says what is absent.
  */
 export async function buildSeriesEnvelope(
   ctx: Context,
@@ -97,11 +98,19 @@ export async function buildSeriesEnvelope(
   const { coverage, notes = [], searched, window } = parts;
   const entries = coverage.map(({ entry }) => entry);
   const explained = hasMissingGap(entries) ? await explainGaps(ctx, coverage) : undefined;
+  const decisive = new Set(
+    searched
+      .flatMap(({ absent, ready }) => [...absent, ...ready.map(({ file }) => file)])
+      .map(({ dataset }) => dataset),
+  );
   const silent =
     parts.defaulted && !searched.some(isUnsettled)
       ? entries.filter(
-          ({ newest, outcome }) =>
-            newest === null && outcome !== 'loading' && outcome !== 'not_reported',
+          ({ dataset, newest, outcome }) =>
+            decisive.has(dataset) &&
+            newest === null &&
+            outcome !== 'loading' &&
+            outcome !== 'not_reported',
         )
       : [];
   const envelope = buildEnvelope({
@@ -111,9 +120,10 @@ export async function buildSeriesEnvelope(
     outcome: entries.length > 0 ? overallOutcome(entries) : 'not_reported',
     notes: [
       ...notes,
+      ...unpublishedNotes(coverage, parts.resolution),
       ...(silent.length > 0
         ? [
-            `Nothing recent is published for ${[...new Set(silent.map((entry) => entry.area))].join(', ')}. Pass from and to to read an earlier window.`,
+            `Nothing recent is published for ${[...new Set(silent.map((entry) => entry.area))].join(', ')}. Ask for an earlier time.`,
           ]
         : []),
       ...(explained?.notes ?? []),
@@ -149,6 +159,25 @@ export async function buildSeriesEnvelope(
       };
     }),
   };
+}
+
+/**
+ * One note for each dataset that areas of the answer never publish, by the area table, with the call that lists those that
+ * do. An area is left out where the resolver has said the same of it and named its country, which does.
+ */
+function unpublishedNotes(coverage: readonly AreaCoverage[], { notes }: AreaResolution): string[] {
+  const absent = coverage.filter(
+    ({ area, entry: { dataset, outcome } }) =>
+      outcome === 'not_reported' &&
+      !area.reports.includes(dataset) &&
+      !notes.some((note) =>
+        note.startsWith(`${area.code} (${area.name}) doesn't publish "${DATASETS[dataset].title}"`),
+      ),
+  );
+  return [...Map.groupBy(absent, ({ entry }) => entry.dataset)].map(([dataset, own]) => {
+    const names = [...new Set(own.map(({ area }) => area.name))];
+    return `${new Intl.ListFormat('en-GB').format(names)} ${names.length > 1 ? "don't" : "doesn't"} publish "${DATASETS[dataset].title}". For the areas that do, call eurogrid_list_reference with topic "areas" and filter "${dataset}".`;
+  });
 }
 
 /** A value and its interval's local start. `round` is one of `services/rounding.ts`, for a computed value. */

@@ -8,6 +8,8 @@ import { dataframeDescribe } from '@/mcp-server/tools/definitions/dataframe-desc
 import { dataframeQuery } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
 import { getUnitGeneration } from '@/mcp-server/tools/definitions/get-unit-generation.tool.js';
 import { searchOutages } from '@/mcp-server/tools/definitions/search-outages.tool.js';
+import { getServices } from '@/services/app-services.js';
+import type { CanvasBridge } from '@/services/canvas/canvas-bridge.js';
 import { eicOf } from '../../../fixtures/published/read-published.js';
 import { missingFromText } from '../../../helpers/surfaces.js';
 import { useTools } from '../../../helpers/use-tools.js';
@@ -314,7 +316,7 @@ describe('a query', () => {
       const over = await query('SELECT * FROM range(2000001)', { register_as: 'df_BIG00_00001' });
       expect(over.error?.reason).toBe('result_too_large');
       expect(over.error?.message).toContain('2,000,000');
-      expect(over.error?.hint).toContain('Filter or aggregate');
+      expect(over.error?.hint).toContain('at most 2,000,000 rows, 1,000 columns and 1 GB');
       const gone = await query('SELECT 1 FROM df_BIG00_00001');
       expect(gone.error?.reason).toBe('missing_table');
       const full = await query('SELECT * FROM range(2000000)', {
@@ -337,9 +339,23 @@ describe('a query', () => {
       ['no statement', {}],
       ['a name of another form', { sql: 'SELECT 1', register_as: 'my_table' }],
       ['a name with SQL in it', { sql: 'SELECT 1', register_as: 'df_AAAAA_AAAAA; DROP' }],
+      ['SQL of 20,001 characters', { sql: `SELECT 1 -- ${'x'.repeat(19_989)}` }],
     ])('before it runs for %s', async (_what, args) => {
       expect((await tools.call(dataframeQuery, args)).error?.reason).toBe('invalid_arguments');
     });
+  });
+
+  it('takes SQL of 20,000 characters', async () => {
+    const { data } = await query(`SELECT 1 AS n -- ${'x'.repeat(19_983)}`);
+    expect(data.rows).toEqual([{ n: 1 }]);
+  });
+
+  it('that returns too much says what to do instead', async () => {
+    const { error, text } = await query("SELECT repeat('a', 1000000) AS x FROM range(60)");
+    expect(error?.reason).toBe('result_too_large');
+    expect(error?.message).toContain('50 MB');
+    expect(error?.hint).toContain('fewer rows or columns');
+    expect(text).toContain('fewer rows or columns');
   });
 
   it('counts a blank name as none', async () => {
@@ -362,14 +378,18 @@ describe('a query', () => {
 
   // Last, since it drops the tables the others use.
   it('says that older tables were dropped to keep its result', async () => {
-    for (const n of [1, 2, 3]) {
-      await query('SELECT * FROM range(2000000)', { register_as: `df_ROOM0_0000${n}`, limit: 1 });
-    }
-    const { data } = await query('SELECT * FROM range(2000000)', {
-      register_as: 'df_ROOM0_00004',
-      limit: 1,
+    const canvas = getServices().canvas as CanvasBridge;
+    const run = canvas.query;
+    vi.spyOn(canvas, 'query').mockImplementation(async (...args) => {
+      const answer = await run(...args);
+      return {
+        ...answer,
+        ...(answer.registered && { registered: { ...answer.registered, dropped: 2 } }),
+      };
     });
-    expect(data.notice).toMatch(/To make room, the .*staged tables? used longest ago (was|were)/);
-    expect((await query('SELECT 1 FROM df_ROOM0_00001')).error?.reason).toBe('missing_table');
+    const { data } = await query('SELECT * FROM range(3)', { register_as: 'df_ROOM0_00004' });
+    expect(data.notice).toContain(
+      'To make room, the 2 staged tables used longest ago were dropped.',
+    );
   });
 });

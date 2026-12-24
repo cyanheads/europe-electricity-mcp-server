@@ -4,7 +4,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { FUELS } from '@/data/fuels.js';
+import { COAL_AND_GAS, FUELS } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import { buildEnvelope, loadingNotice, notify } from '@/mcp-server/tools/envelope.js';
 import { AREA_ERRORS, FUEL_ERRORS, LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
@@ -118,7 +118,9 @@ export const getInstalledCapacity = tool('eurogrid_get_installed_capacity', {
     years: integersInput(
       `Years to return, from ${FIRST_YEAR}. By unit, the units registered at any time in those years. Default: this year, or today by unit.`,
     ),
-    fuels: listInput('Fuels or groups to return, such as "nuclear", "wind", "coal". Default: all.'),
+    fuels: listInput(
+      `Fuels or groups to return, such as "nuclear", "wind", "coal". ${COAL_AND_GAS} Default: all.`,
+    ),
     unit: textInput(
       'By unit only: part of a plant or unit name, its EIC code, or where no plant has the name, a place: "Olkiluoto", "17W100P100P03639", "Temelín".',
     ),
@@ -233,6 +235,8 @@ function byFuel(
   const rows: Row[] = [];
   const totals: Total[] = [];
   const absent = new Map<number, string[]>();
+  /** Areas that list other fuels in a year, but none of those asked for. */
+  const without = new Map<number, string[]>();
   for (const [i, year] of years.entries()) {
     for (const eic of areas) {
       const code = codeOf(eic);
@@ -252,6 +256,7 @@ function byFuel(
       const wanted = inYear
         .filter(({ fuel }) => asked.fuels?.includes(fuel) ?? true)
         .sort((a, b) => rankOf(a.fuel) - rankOf(b.fuel));
+      if (wanted.length === 0) without.set(year, [...(without.get(year) ?? []), code]);
       for (const { fuel, mw } of wanted) {
         const earlier = before.get(fuel) ?? null;
         rows.push({
@@ -269,10 +274,16 @@ function byFuel(
     }
   }
 
-  const notes = [...absent].map(
-    ([year, codes]) =>
-      `${year > thisYear ? 'Not published yet' : 'Nothing is published'} for ${year}: ${codes.join(', ')}.`,
-  );
+  const notes = [
+    ...[...absent].map(
+      ([year, codes]) =>
+        `${year > thisYear ? 'Not published yet' : 'Nothing is published'} for ${year}: ${codes.join(', ')}.`,
+    ),
+    ...[...without].map(
+      ([year, codes]) =>
+        `No ${asked.fuels?.join(' or ')} is published for ${year}, though other fuels are: ${codes.join(', ')}.`,
+    ),
+  ];
   return {
     notes,
     page: cut(rows),
@@ -281,7 +292,12 @@ function byFuel(
       hasAny: capacity.length > 0,
       thisYear,
     }),
-    nothing: rows.length === 0 ? nothingByFuel(asked.fuels, absent.size < years.length) : undefined,
+    nothing:
+      rows.length > 0
+        ? undefined
+        : without.size > 0
+          ? 'Leave out fuels to see what these areas have.'
+          : `Pass other years: the data begins in ${FIRST_YEAR}, and notes gives the newest year of each area.`,
   };
 }
 
@@ -295,12 +311,6 @@ function capacityOutcome(
   if (years.some((year) => (absent.get(year)?.length ?? 0) < areas)) return 'partial';
   if (!hasAny || years.every((year) => year < FIRST_YEAR)) return 'not_reported';
   return years.every((year) => year > thisYear) ? 'not_yet_published' : 'missing_upstream';
-}
-
-function nothingByFuel(fuels: readonly string[] | undefined, hasOthers: boolean): string {
-  return fuels && hasOthers
-    ? `These areas have no ${fuels.join(', ')} on record for these years. Leave out fuels to see what they have.`
-    : `Pass other years: the data begins in ${FIRST_YEAR}, and notes gives the newest year of each area.`;
 }
 
 /** The filters of a list of units. */
@@ -370,7 +380,7 @@ async function byUnit(
     totals: unitTotals(found),
     notes: [
       doubtful > 0 &&
-        `${doubtful} of these units have a published capacity that can't be true, most likely kW entered as MW. They are marked doubtful, come last, and are left out of totals.`,
+        `${doubtful} of these units ${doubtful === 1 ? 'has' : 'have'} a published capacity that can't be true, most likely kW entered as MW. ${doubtful === 1 ? 'It is marked doubtful, comes last, and is' : 'They are marked doubtful, come last, and are'} left out of totals.`,
       status === 'any' &&
         found.length > 0 &&
         'With status "any", totals also count units that are decommissioned or were never built.',
@@ -397,13 +407,14 @@ function nothingByUnit(
     const units = new Set(kept.map(({ unitCode }) => unitCode)).size;
     // Without its name, every other unit would match.
     if (units === 0 || name === 'unit') return [];
-    if (name === 'years') return `${units} at another time (pass years)`;
-    return `${units} ${name === 'status' ? 'with status "any"' : `without ${name}`}`;
+    if (name === 'years') return { units, how: 'at another time (pass years)' };
+    return { units, how: name === 'status' ? 'with status "any"' : `without ${name}` };
   });
   const isNamed = filters.some(({ name }) => name === 'unit');
   return [
     'No unit matches.',
-    relaxed.length > 0 && `There are ${relaxed.join(', ')}.`,
+    relaxed.length > 0 &&
+      `There ${relaxed[0]?.units === 1 ? 'is' : 'are'} ${relaxed.map(({ how, units }) => `${units} ${how}`).join(', ')}.`,
     isNamed &&
       'Operators register plants under their own names, sometimes abbreviated: try one word of the name, or list the units of the area.',
   ]

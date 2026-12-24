@@ -80,7 +80,9 @@ describe('a name that fits several plants', () => {
     expect(missingFromText(answer)).toEqual([]);
     const { data } = await tools.call(getUnitGeneration, { units: ['P-EPC2'], to: '2026-12-18' });
     expect(data.ambiguous).toEqual([]);
-    expect(data.coverage).toMatchObject([{ area: 'U-EPC2' }]);
+    // The code of a unit isn't one of an area.
+    expect(data.coverage).toMatchObject([{ unit: 'U-EPC2' }]);
+    expect(data.coverage[0]).not.toHaveProperty('area');
   });
 });
 
@@ -137,7 +139,7 @@ describe('the published output of Flamanville in July 2026', () => {
     ]);
     expect(data.total_rows).toBe(744);
     expect(data.coverage).toMatchObject([
-      { area: '17W100P100P03639', interval_minutes: 15, intervals_present: 2976, gaps: [] },
+      { unit: '17W100P100P03639', interval_minutes: 15, intervals_present: 2976, gaps: [] },
     ]);
     expect(missingFromText(answer)).toEqual([]);
   });
@@ -294,7 +296,7 @@ describe('a unit', () => {
     expect(data.outcome).toBe('partial');
     expect(data.coverage).toMatchObject([
       {
-        area: 'U-WEHR-2',
+        unit: 'U-WEHR-2',
         dataset: 'unit_generation',
         outcome: 'partial',
         intervals_expected: 24,
@@ -333,7 +335,7 @@ describe('a unit', () => {
       'Left out, because the registry has them as not in service or without units in this window, and no output is published: Dorn 2 (U-DORN-2).',
     ]);
     const alone = await read({ units: ['Dorn 2'], ...DAY18 });
-    expect(alone.data.coverage).toMatchObject([{ area: 'U-DORN-2', outcome: 'not_reported' }]);
+    expect(alone.data.coverage).toMatchObject([{ unit: 'U-DORN-2', outcome: 'not_reported' }]);
     expect(alone.data.notes[0]).toContain('Not in service in this window');
   });
 
@@ -410,6 +412,10 @@ describe('a unit', () => {
 
     const shorter = await read({ units: ['Gross'], ...window, from: '2026-06-19' });
     expect(shorter.data.coverage).toHaveLength(164);
+  });
+
+  it('is read with 99 others over the longest window', async () => {
+    const window = { from: '2026-06-18', to: '2026-09-17', limit: 0 };
     const some = Array.from({ length: 100 }, (_, i) => `U-GROSS-${i + 1}`);
     expect((await read({ units: some, ...window })).data.coverage).toHaveLength(100);
   });
@@ -563,7 +569,7 @@ describe('units of several kinds', () => {
 
   it('without a recent value come with the advice to name a window', async () => {
     expect((await read({ units: ['Mute'] })).notes).toEqual([
-      expect.stringMatching(/^Nothing recent is published for U-MUTE\. Pass from and to/),
+      'Nothing recent is published for U-MUTE. Ask for an earlier time.',
     ]);
   });
 
@@ -579,8 +585,8 @@ describe('units of several kinds', () => {
       ['Berg 1', 1200],
     ]);
     expect(coverage).toMatchObject([
-      { area: 'U-PORTO', outcome: 'complete', intervals_expected: 24 },
-      { area: 'U-BERG-1', outcome: 'complete', intervals_expected: 24 },
+      { unit: 'U-PORTO', outcome: 'complete', intervals_expected: 24 },
+      { unit: 'U-BERG-1', outcome: 'complete', intervals_expected: 24 },
     ]);
     // The German day begins in November, by UTC.
     expect(several.loaded).toEqual([

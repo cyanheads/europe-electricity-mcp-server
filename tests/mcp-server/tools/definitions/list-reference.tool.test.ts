@@ -274,9 +274,11 @@ describe('a filter', () => {
     expect(error).toBeUndefined();
     expect(data).toMatchObject({ entries: [], total_rows: 0 });
     expect(data.notice).toContain('No entry of "areas" matches "Germny".');
-    expect(data.notice).toContain('Germany');
+    expect(data.notice).toContain('The nearest name is Germany.');
     expect(data.notice).toContain('Repeat the call without filter');
     expect(text).toContain('Repeat the call without filter');
+    const several = await list({ topic: 'areas', filter: 'Southrn Norway' });
+    expect(several.data.notice).toContain('The nearest names are Norway, Southern Norway, ');
     const other = await list({ topic: 'terms', filter: 'zebra' });
     expect(other.data.notice).toBe(
       'No entry of "terms" matches "zebra". Repeat the call without filter to list them all.',

@@ -42,7 +42,7 @@ import {
 } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPrice } from '@/services/rounding.js';
 import { aggregate } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
@@ -207,7 +207,12 @@ export const getPrices = tool('eurogrid_get_prices', {
         ensured,
         isPending,
         read: await eachSlice(call.areas, ctx.signal, (area) =>
-          readZone(slice, area, { auctions, isPending, resolution: input.resolution }),
+          readZone(slice, area, {
+            auctions,
+            files: filesRead([...call.searched, ensured]),
+            isPending,
+            resolution: input.resolution,
+          }),
         ),
       };
     });
@@ -235,7 +240,7 @@ export const getPrices = tool('eurogrid_get_prices', {
         // Until every file is there, a zone without prices may still turn out to have some.
         ...(isPending ? [] : auctionNotes(zones, auctions)),
         ...(zones.some(({ entry }) => entry.gaps.some(({ state }) => state !== 'missing'))
-          ? [`Some prices are not published yet. ${DATASETS.prices.due}`]
+          ? [`Some prices are not published yet. When to expect them: ${DATASETS.prices.due}`]
           : []),
         ...currencyNotes(
           prices.flatMap(({ area, auction, currency, prices: { start }, stats, zone }) =>
@@ -310,9 +315,15 @@ function readZone(
   { record, span, zone }: AreaWindow,
   {
     auctions,
+    files,
     isPending,
     resolution,
-  }: { auctions: readonly Auction[]; isPending: boolean; resolution: Resolution },
+  }: {
+    auctions: readonly Auction[];
+    files: readonly FileKey[];
+    isPending: boolean;
+    resolution: Resolution;
+  },
 ): ZonePrices {
   const has = (auction: Auction) => auction !== 'second' || SECOND_AUCTION_ZONES.has(record.code);
   const items = auctions.filter(has).flatMap((auction) => AUCTION_ITEMS[auction]);
@@ -326,7 +337,7 @@ function readZone(
     return {
       stored: seriesOf(items),
       second: auctions.includes('main') && has('second') ? seriesOf(AUCTION_ITEMS.second) : [],
-      newest: newestInterval(db, { dataset: 'prices', columns: ['price'], items, areas }),
+      newest: newestInterval(db, { dataset: 'prices', columns: ['price'], items, areas }, files),
     };
   });
 
@@ -445,7 +456,7 @@ function auctionNotes(zones: readonly ZonePrices[], auctions: readonly Auction[]
   if (auctions.includes('main')) {
     return zones.flatMap(({ record, secondInGaps }) =>
       secondInGaps > 0
-        ? `${record.code} has a price from the second auction for ${secondInGaps} intervals in which the main one has none. It is another price and isn't filled in here: pass auction "second" to read it.`
+        ? `${record.code} has a price from the second auction for ${secondInGaps} ${secondInGaps === 1 ? 'interval' : 'intervals'} in which the main one has none. It is another price and isn't filled in here: pass auction "second" to read it.`
         : [],
     );
   }

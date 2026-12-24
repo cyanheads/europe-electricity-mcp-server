@@ -139,6 +139,24 @@ describe('with a canvas', () => {
     expect(rows).toEqual([{ start_local: '14:00 local', end_local: '18:00 local' }]);
   });
 
+  it('gives the end as an instant too, right after the start, where rows bring one', async () => {
+    const rows = source([{ area: 'NO2' }, null, { area: 'DK1' }]);
+    // 90 minutes after each start.
+    const { staged } = await stageWindow(ctx, {
+      ...request([{ ...rows, end: rows.start.map((start) => start + 5400) }]),
+      columns: { area: 'VARCHAR' },
+    });
+    const { columns: names, rows: stored } = await canvasOrFail().query(ctx, {
+      limit: 9,
+      sql: `FROM ${staged?.table} ORDER BY start_utc`,
+    });
+    expect(names).toEqual(['start_utc', 'start_local', 'end_utc', 'area']);
+    expect(stored).toMatchObject([
+      { start_utc: '2026-07-01 12:00:00', end_utc: '2026-07-01 13:30:00', area: 'NO2' },
+      { start_utc: '2026-07-01 14:00:00', end_utc: '2026-07-01 15:30:00', area: 'DK1' },
+    ]);
+  });
+
   it('makes no table when none was asked for', async () => {
     const sources = [source([{ area: 'NO2' }])];
     expect(

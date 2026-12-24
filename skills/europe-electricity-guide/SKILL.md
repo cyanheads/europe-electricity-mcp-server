@@ -35,14 +35,14 @@ A plant's name can fit several plants. The answer then lists them under `ambiguo
 ### Before calling something missing, zero or finished
 
 - **Read `coverage`, not the empty space.** `not_yet_published` is early, `missing_upstream` is a hole in the platform's data, and `not_reported` means the area doesn't publish it. None of them is zero. `may_explain` names a problem the platform has announced for that gap.
-- **"Now" has a delay.** `newest` says where the data ends: one to three hours behind for load, generation and flows, five days for plant output, weeks or months for imbalance prices in some areas.
+- **"Now" has a delay.** In a call without dates, `newest` says where the data ends (with dates, only where it ends in the months read): one to three hours behind for load, generation and flows, five days for plant output, weeks or months for imbalance prices in some areas.
 - **An empty outage search proves little.** Only changes of 100 MW or more are filed, some areas file almost nothing, and operators abbreviate names. Search once by area and fuel without `asset` before saying a plant was available. Its output is the better test.
 - **`provisional` imbalance prices can still change.** Quote them with their status.
 
 ### Before stating a number
 
 - **Negative or extreme prices come from `summary` or native rows.** An hourly mean can hide a negative quarter-hour.
-- **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap.
+- **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap. `totals.by_day` shows which days were worst.
 - **A filter changes what totals mean.** With `text` or `asset`, a unit's whole loss counts even when another notice covers the same hours. Say "attributed by the operator to", not "lost because of".
 - **Shares are of the fuels an area reports,** which can leave out small rooftop solar and other output the operator doesn't see. Storage charging is `consumption`, never subtracted from output.
 - **Physical flow is not trade.** Power crosses borders that nobody traded over. Use the physical basis for what the cables carried, a scheduled basis for what the market did, and never add the two.
@@ -74,7 +74,7 @@ Set `stage` on the data tools, with `limit` 0 when only the table is needed, the
 - `start_utc` is the key to join on, together with the area, counterpart or unit code, and one fuel or auction. Tables of 15 and 60 minutes need the finer one averaged first: `date_trunc('hour', start_utc)`.
 - `left(start_local, 10)` is the local date. On the days the clocks change a date has 23 or 25 hours.
 - Flow tables have `counterpart` and no `area`: the area is the one you asked for.
-- Outage tables hold one row a notice, so summing them counts overlaps twice.
+- Outage tables hold one row a notice, from `start_utc` to `end_utc`, so summing them counts overlaps twice.
 
 Average daily spread between the eight dearest and eight cheapest quarter-hours:
 

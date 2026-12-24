@@ -5,6 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { COAL_AND_GAS } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import { buildEnvelope, loadingNotice, notify } from '@/mcp-server/tools/envelope.js';
 import {
@@ -88,6 +89,17 @@ const DATASETS_OF: Readonly<Record<Kind, readonly [DatasetId, ...DatasetId[]]>> 
   transmission: ['transmission_outages', 'transmission_asset_outages'],
   offshore_grid: ['offshore_grid_outages'],
 };
+
+/** The filters that not every kind of outage has data for, with the kinds that do. */
+const KINDS_WITH: ReadonlyMap<
+  'counterpart' | 'fuels' | 'min_unavailable_mw' | 'type',
+  readonly Kind[]
+> = new Map([
+  ['counterpart', ['transmission']],
+  ['fuels', ['generation']],
+  ['min_unavailable_mw', ['generation']],
+  ['type', ['generation', 'transmission']],
+]);
 
 const segmentSchema = z
   .object({
@@ -193,13 +205,20 @@ type Row = z.infer<typeof rowSchema>;
 export const searchOutages = tool('eurogrid_search_outages', {
   title: 'eurogrid_search_outages',
   description:
-    "Find planned and forced outages of power plants, interconnectors and offshore grid links: how much capacity is unavailable, why, and the expected end. Defaults to what is out right now. For plants it also totals the capacity out by fuel and unit, counting overlapping notices once, and over a window the energy lost. Filter by area, fuel, asset name, or words in the operator's reason and comment. Covers changes of 100 MW or more. For what a plant actually produced use eurogrid_get_unit_generation.",
+    "Find planned and forced outages of power plants, interconnectors and offshore grid links: how much capacity is unavailable, why, and the expected end. Defaults to what is out right now. For plants it also totals the capacity out by fuel and unit, counting overlapping notices once, and over a window the energy lost, also by day. Filter by area, fuel, asset name, or words in the operator's reason and comment. Covers changes of 100 MW or more. For what a plant actually produced use eurogrid_get_unit_generation.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     kind: choiceInput(
       KINDS,
       'generation',
       'generation is power plants. transmission is cross-border capacity. offshore_grid is wind farm connections.',
+      {
+        'cross-border': 'transmission',
+        interconnectors: 'transmission',
+        offshore: 'offshore_grid',
+        plants: 'generation',
+        'power plants': 'generation',
+      },
     ),
     areas: areasInput(
       'Omit for every area. For transmission, a border matches when either end is listed.',
@@ -219,10 +238,10 @@ export const searchOutages = tool('eurogrid_search_outages', {
       'Default: both. Not published for offshore_grid.',
     ),
     fuels: listInput(
-      'Generation only: fuels or groups, such as "nuclear", "coal", "hydro". Default: all.',
+      `Generation only: fuels or groups, such as "nuclear", "coal", "hydro". ${COAL_AND_GAS} Default: all.`,
     ),
     asset: textInput(
-      'Part of an asset\'s name, or its EIC code: "nordlink", "Flamanville". A plant\'s name also finds its units, and where no plant has the name, a place finds the plants there: "Temelín".',
+      'Part of an asset\'s name, or its EIC code: "Flamanville", or with kind "transmission" a line or cable such as "nordlink". A plant\'s name also finds its units, and where no plant has the name, a place finds the plants there: "Temelín".',
     ),
     text: textInput(
       'Words that must all appear in the operator\'s reason or comment; the start of a word is enough, and accents are ignored. Operators use their own wording: French nuclear notices say "environmental issues", not "river temperature".',
@@ -247,7 +266,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
     limit: LIMIT.schema,
     offset: offsetInput,
     stage: flagInput(
-      "Also put every matching notice in a table for SQL with eurogrid_dataframe_query, one row each; start_utc is the outage's start. segments is included only with include_segments, versions never.",
+      "Also put every matching notice in a table for SQL with eurogrid_dataframe_query, one row each; start_utc and end_utc are the outage's start and expected end. segments is included only with include_segments, versions never.",
     ),
   }),
   inputAliases: {
@@ -277,6 +296,19 @@ export const searchOutages = tool('eurogrid_search_outages', {
           .array(fuelTotalSchema)
           .optional()
           .describe('Generation: one entry per fuel, the greatest loss first.'),
+        by_day: z
+          .array(
+            z
+              .object({
+                date: z.string().describe("Date in the area's own time."),
+                unavailable_mwh: z.number().describe('Energy lost on it.'),
+              })
+              .describe('One day.'),
+          )
+          .optional()
+          .describe(
+            'Generation, over more than one day: energy lost on each, in order and 0 where none was, adding up to by_fuel. Only when outcome is complete and some loss is known.',
+          ),
         largest_units: z
           .array(unitLossSchema)
           .optional()
@@ -297,7 +329,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
       reason: 'filter_not_supported',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A filter was given that this kind of outage does not publish.',
-      recovery: 'Drop the filter named in the message, or call again with kind "generation".',
+      recovery: 'Drop the filters named in the message, or call again with a kind that has them.',
     },
     ...WINDOW_ERRORS,
     ...LOAD_ERRORS,
@@ -307,14 +339,18 @@ export const searchOutages = tool('eurogrid_search_outages', {
   async handler(input, ctx) {
     checkStaging(input.stage);
     const { kind } = input;
-    const refused = unsupportedFilters(input);
+    const refused = refusedFilters(kind, input);
     if (refused.length > 0) {
+      const others = KINDS.filter((other) => refusedFilters(other, input).length === 0);
+      const instead = others.map((other) => `"${other}"`).join(' or ');
       throw ctx.fail(
         'filter_not_supported',
         `Outages of kind "${kind}" can't be filtered by ${refused.join(' or ')}.`,
-        refused.includes('counterpart')
-          ? { recovery: { hint: 'Drop counterpart, or call again with kind "transmission".' } }
-          : {},
+        {
+          recovery: {
+            hint: `Drop ${refused.join(' and ')}${instead && `, or call again with kind ${instead}`}.`,
+          },
+        },
       );
     }
     const { limit, notice: lowered } = LIMIT.apply(
@@ -411,6 +447,10 @@ export const searchOutages = tool('eurogrid_search_outages', {
           found.live > 0 &&
             isSplit &&
             'The totals cover the matching notices only. While a unit is also out for another reason, its loss still counts in full here.',
+          matches.some(
+            ({ lowest, notice }) => notice.dataset === 'transmission_outages' && lowest !== null,
+          ) &&
+            'Each row with remaining_transfer_mw is one direction of a border: it is what can still flow from area to counterpart.',
         ].filter((note) => note !== false),
       }),
       window,
@@ -461,6 +501,9 @@ export const searchOutages = tool('eurogrid_search_outages', {
         notices: found.live,
         ...(totals && {
           by_fuel: totals.byFuel,
+          // A day whose file isn't there would read 0.
+          ...(envelope.outcome === 'complete' &&
+            totals.byDay.length > 1 && { by_day: totals.byDay }),
           largest_units: totals.units.slice(0, LARGEST_UNITS),
         }),
       },
@@ -479,14 +522,11 @@ interface Input extends SentWindow, OutageFilters {
   kind: Kind;
 }
 
-/** The filters sent that this kind of outage has no data for. */
-function unsupportedFilters({ kind, ...input }: Input): string[] {
-  const names: (keyof typeof input)[] = [
-    ...(kind === 'transmission' ? [] : (['counterpart'] as const)),
-    ...(kind === 'generation' ? [] : (['fuels', 'min_unavailable_mw'] as const)),
-    ...(kind === 'offshore_grid' ? (['type'] as const) : []),
-  ];
-  return names.filter((name) => input[name] !== undefined);
+/** The filters sent that a kind of outage has no data for. */
+function refusedFilters(kind: Kind, input: Input): string[] {
+  return [...KINDS_WITH].flatMap(([name, kinds]) =>
+    input[name] === undefined || kinds.includes(kind) ? [] : name,
+  );
 }
 
 /** Which notices the areas and the window of a call take in. */
@@ -586,8 +626,10 @@ function nothingFound(
   units: UnitIndex | undefined,
 ): string {
   const when = span.from === span.to ? 'at this moment' : 'in this window';
+  const about = asset !== undefined && units && aboutUnit(asset, units, when);
   if (matches.length === 0) {
-    return `No such outage is in force ${when} in these areas. Try another kind, more areas, or other dates.`;
+    const none = `No such outage is in force ${when} in these areas. Try another kind, more areas, or other dates.`;
+    return about ? `${none} ${about}` : none;
   }
   const names = filters.map(({ name }) => name).join(' and ');
   const relaxed = filters.flatMap(({ name }) => {
@@ -601,13 +643,10 @@ function nothingFound(
       : `None of the ${matches.length} notices in force ${when} in these areas matches ${names}.`,
     filters.length > 1 &&
       (relaxed.length > 0
-        ? `There are ${relaxed.map(({ kept, name }) => `${kept.length} without ${name}`).join(', ')}.`
+        ? `There ${relaxed[0]?.kept.length === 1 ? 'is' : 'are'} ${relaxed.map(({ kept, name }) => `${kept.length} without ${name}`).join(', ')}.`
         : "Dropping one of these filters isn't enough."),
     // Only when no notice is for it: otherwise another filter leaves it out.
-    asset !== undefined &&
-      units &&
-      !filters.some(({ name, test }) => name === 'asset' && matches.some(test)) &&
-      aboutUnit(asset, units, when),
+    !filters.some(({ name, test }) => name === 'asset' && matches.some(test)) && about,
     written && commonestComments(written.kept),
   ]
     .filter(Boolean)
@@ -618,7 +657,7 @@ function nothingFound(
 function aboutUnit(name: string, units: UnitIndex, when: string): string {
   const match = units.match(name);
   if (match.kind === 'none') {
-    return `The registry has no plant or unit called "${name}" either.${closestPlants(units, name)} To find its name, call eurogrid_get_installed_capacity with by "unit" and part of the name as unit.`;
+    return `The registry has no plant or unit called "${name}" either.${closestPlants(units, name)} Lines and cables are found with kind "transmission" or "offshore_grid". To find a plant's name, call eurogrid_get_installed_capacity with by "unit" and part of the name as unit.`;
   }
   const known = match.units.slice(0, 5).map((unit) => {
     const { status } = unit;
@@ -713,6 +752,7 @@ function once(joined: string | null): string | undefined {
 function stagedRows(matches: readonly Match[], input: Input): RowSource<Row> {
   return {
     start: Float64Array.from(matches, ({ notice, window }) => notice.start ?? window.from),
+    end: Float64Array.from(matches, ({ notice, window }) => notice.end ?? window.to),
     has: () => true,
     row: (i) => rowOf(matches[i] as Match, input),
   };

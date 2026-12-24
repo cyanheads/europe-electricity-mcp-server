@@ -4,14 +4,16 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
+import { DuckdbProvider } from '@cyanheads/mcp-ts-core/canvas';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type CanvasBridge,
   droppedNotice,
   type StageJob,
-  TABLE_NAME,
 } from '@/services/canvas/canvas-bridge.js';
+import { TABLE_NAME } from '@/services/canvas/select.js';
 import { openCanvas } from '../../helpers/real-canvas.js';
 import { useTempDir } from '../../helpers/temp-dir.js';
 
@@ -32,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await close();
 });
 
@@ -57,6 +60,14 @@ const fill = (registerAs: string, rows: number) =>
     sql: `SELECT range::INTEGER AS n FROM range(${rows})`,
   });
 const names = async () => (await bridge.describe(ctx)).map(({ table }) => table).sort();
+/** Makes a small table count for more: `holds` replaces what was recorded of it when it was made. */
+const pretend = async (table: string, holds: { row_count?: number; size_bytes?: number }) => {
+  const state = stateOf(ctx.tenantId);
+  const record = await state.get<{ row_count: number; size_bytes: number }>(`staged/${table}`);
+  expect(record?.row_count).toBeGreaterThan(0);
+  expect(record?.size_bytes).toBeGreaterThan(0);
+  await state.set(`staged/${table}`, { ...record, ...holds });
+};
 const reasonOf = (call: Promise<unknown>) =>
   call.then(
     () => undefined,
@@ -159,9 +170,14 @@ describe('a canvas', () => {
   beforeEach(openEmpty);
 
   it('holds 6,000,000 rows, and then drops the table used longest ago', async () => {
-    await fill('df_AAAAA_00001', 2_000_000);
-    await fill('df_AAAAA_00002', 2_000_000);
-    await fill('df_AAAAA_00003', 1_999_999);
+    for (const [table, row_count] of [
+      ['df_AAAAA_00001', 2_000_000],
+      ['df_AAAAA_00002', 2_000_000],
+      ['df_AAAAA_00003', 1_999_999],
+    ] as const) {
+      await fill(table, 10);
+      await pretend(table, { row_count });
+    }
     const full = await bridge.stage(ctx, job([1]));
     expect(full).not.toHaveProperty('notice');
     expect(await names()).toHaveLength(4);
@@ -178,17 +194,172 @@ describe('a canvas', () => {
   });
 
   it('drops as many as it takes, and never the result that is being kept', async () => {
-    await fill('df_BBBBB_00001', 1_000_000);
-    await fill('df_BBBBB_00002', 1_000_000);
-    await fill('df_BBBBB_00003', 2_000_000);
-    await fill('df_BBBBB_00004', 2_000_000);
-    const { registered } = await fill('df_BBBBB_00005', 1_500_000);
+    for (const [table, row_count] of [
+      ['df_BBBBB_00001', 1_000_000],
+      ['df_BBBBB_00002', 1_000_000],
+      ['df_BBBBB_00003', 2_000_000],
+      ['df_BBBBB_00004', 2_000_000],
+    ] as const) {
+      await fill(table, 10);
+      await pretend(table, { row_count });
+    }
+    // With only the first gone there would be 6,000,001 rows.
+    const { registered } = await fill('df_BBBBB_00005', 1_000_001);
     expect(registered?.dropped).toBe(2);
     expect(await names()).toEqual(['df_BBBBB_00003', 'df_BBBBB_00004', 'df_BBBBB_00005']);
     expect(droppedNotice(2)).toBe(
       'To make room, the 2 staged tables used longest ago were dropped.',
     );
     expect(droppedNotice(0)).toBeUndefined();
+  });
+
+  it('counts tables that are staged at the same time one after the other', async () => {
+    await fill('df_BOTH0_00001', 10);
+    await pretend('df_BOTH0_00001', { row_count: 5_999_999 });
+    const both = await Promise.all([1, 2].map((n) => bridge.stage(ctx, job([n]))));
+    expect(both.map(({ notice }) => notice !== undefined)).toEqual([false, true]);
+    expect(await names()).toEqual(both.map(({ staged }) => staged?.table).sort());
+  });
+
+  it('holds 100 tables, and then drops the one used longest ago', async () => {
+    const made: string[] = [];
+    for (let n = 0; n < 100; n++) {
+      const { notice, staged } = await bridge.stage(ctx, job([n]));
+      expect(notice).toBeUndefined();
+      made.push(staged?.table ?? '');
+    }
+    expect(await names()).toHaveLength(100);
+    await bridge.query(ctx, { limit: 1, sql: `FROM ${made[0]}` });
+    const over = await bridge.stage(ctx, job([1]));
+    expect(over.notice).toBe('To make room, the staged table used longest ago was dropped.');
+    const left = await names();
+    expect(left).toHaveLength(100);
+    expect(left).toContain(made[0]);
+    expect(left).not.toContain(made[1]);
+  }, 60_000);
+
+  it('holds 3 GB of values, and then drops the table used longest ago', async () => {
+    await fill('df_CCCCC_00001', 10);
+    await fill('df_CCCCC_00002', 10);
+    await pretend('df_CCCCC_00001', { size_bytes: 1.5e9 });
+    await pretend('df_CCCCC_00002', { size_bytes: 1.4e9 });
+    expect(await bridge.stage(ctx, job([1]))).not.toHaveProperty('notice');
+    await pretend('df_CCCCC_00002', { size_bytes: 1.5e9 });
+    expect((await bridge.stage(ctx, job([1]))).notice).toContain('was dropped');
+    expect(await names()).not.toContain('df_CCCCC_00001');
+    expect(await names()).toContain('df_CCCCC_00002');
+  });
+
+  it('is only read through when something has to go, and forgets what expired', async () => {
+    const describe = vi.spyOn(DuckdbProvider.prototype, 'describe');
+    const readThrough = () => describe.mock.calls.filter(([, , only]) => !only?.tableName).length;
+    await bridge.stage(ctx, job([1]));
+    await fill('df_DDDDD_00001', 10);
+    expect(readThrough()).toBe(0);
+
+    // What a table that has expired leaves behind counts until then, and isn't a table that was dropped.
+    const state = stateOf(ctx.tenantId);
+    const record = await state.get<object>('staged/df_DDDDD_00001');
+    await state.set('staged/df_GONE0_00001', { ...record, row_count: 6_000_000 });
+    expect(await bridge.stage(ctx, job([1]))).not.toHaveProperty('notice');
+    expect(readThrough()).toBe(1);
+    expect(await state.get('staged/df_GONE0_00001')).toBeNull();
+    expect(await names()).toHaveLength(3);
+  });
+});
+
+describe('a table that was just made', () => {
+  beforeEach(openEmpty);
+  const isThere = async (table: string) =>
+    (await reasonOf(bridge.query(ctx, { limit: 1, sql: `SELECT 1 FROM ${table}` }))) === undefined;
+
+  it('goes again when the call is cancelled before the table is known', async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    const { promise: isStaging, resolve: staging } = Promise.withResolvers<void>();
+    const write = DuckdbProvider.prototype.registerTable;
+    vi.spyOn(DuckdbProvider.prototype, 'registerTable').mockImplementationOnce(async function (
+      this: DuckdbProvider,
+      ...args
+    ) {
+      staging();
+      await gate;
+      return await write.apply(this, args);
+    });
+    const other = bridge.stage(ctx, job([1]));
+    await isStaging;
+    // The query is done, but another table is being added.
+    const stop = new AbortController();
+    const made = Promise.withResolvers<void>();
+    const run = DuckdbProvider.prototype.query;
+    vi.spyOn(DuckdbProvider.prototype, 'query').mockImplementation(async function (
+      this: DuckdbProvider,
+      ...args
+    ) {
+      const answer = await run.apply(this, args);
+      if (args[3]?.registerAs === 'df_EEEEE_00001') made.resolve();
+      return answer;
+    });
+    const cancelled = bridge.query(createMockContext({ signal: stop.signal }), {
+      limit: 0,
+      registerAs: 'df_EEEEE_00001',
+      sql: 'SELECT 1 AS n',
+    });
+    const failed = expect(cancelled).rejects.toThrow();
+    await made.promise;
+    stop.abort();
+    await failed;
+    open();
+    await other;
+    expect(await isThere('df_EEEEE_00001')).toBe(false);
+  });
+
+  it('goes again when the call that made it cannot be recorded', async () => {
+    const set = vi.spyOn(stateOf(ctx.tenantId), 'set').mockRejectedValue(new Error('disk full'));
+    await expect(fill('df_EEEEE_00002', 1)).rejects.toThrow('disk full');
+    set.mockRestore();
+    expect(await isThere('df_EEEEE_00002')).toBe(false);
+    await fill('df_EEEEE_00002', 1);
+    expect(await isThere('df_EEEEE_00002')).toBe(true);
+  });
+});
+
+describe('queries at one time', () => {
+  beforeEach(openEmpty);
+
+  it('are two, the time others wait counts as theirs, and staging does not wait', async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    const { promise: areTwo, resolve: two } = Promise.withResolvers<void>();
+    const running: string[] = [];
+    const run = DuckdbProvider.prototype.query;
+    vi.spyOn(DuckdbProvider.prototype, 'query').mockImplementation(async function (
+      this: DuckdbProvider,
+      ...args
+    ) {
+      const [, name] = /held ([a-d])/.exec(args[1]) ?? [];
+      if (name) {
+        running.push(name);
+        if (running.length === 2) two();
+        await gate;
+      }
+      return await run.apply(this, args);
+    });
+    const ask = (name: string) =>
+      bridge.query(ctx, { limit: 1, sql: `SELECT 'held ${name}' AS n` });
+    const first = [ask('a'), ask('b')];
+    await areTwo;
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(limit.signal);
+    const late = ask('c');
+    const last = ask('d');
+
+    expect((await bridge.stage(ctx, job([1]))).staged).toBeDefined();
+    limit.abort();
+    expect(await reasonOf(late)).toBe('query_timeout');
+    expect(running).toEqual(['a', 'b']);
+    open();
+    const answers = await Promise.all([...first, last]);
+    expect(answers.map(({ rows }) => rows[0]?.n)).toEqual(['held a', 'held b', 'held d']);
+    expect(running).toEqual(['a', 'b', 'd']);
   });
 });
 
@@ -376,5 +547,187 @@ describe('query', () => {
     expect(await bridge.query(ctx, none)).toMatchObject({ rows: [], truncated: true });
     const empty = { limit: 0, sql: 'FROM df_QUERY_00001 WHERE n = 9' };
     expect(await bridge.query(ctx, empty)).toMatchObject({ rows: [], truncated: false });
+  });
+});
+
+describe('a result', () => {
+  beforeEach(async () => {
+    await openEmpty();
+    await fill('df_QUERY_00001', 5);
+  });
+  /** Rows of one text of a million letters. `i % 2` keeps the engine from making one text and repeating it. */
+  const megabytes = (rows: number) =>
+    `SELECT repeat('a', 1000000 + (i % 2)::INTEGER) AS x FROM range(${rows}) t(i)`;
+  const keep = (registerAs: string, sql: string, limit = 0) =>
+    bridge.query(ctx, { limit, registerAs, sql });
+
+  it('is returned up to 50 MB of values, and fails as a whole past that', async () => {
+    const { rows } = await bridge.query(ctx, { limit: 100, sql: megabytes(49) });
+    expect(rows).toHaveLength(49);
+    const over = bridge.query(ctx, { limit: 100, sql: megabytes(51) });
+    await expect(over).rejects.toMatchObject({
+      message: 'The answer has more than 50 MB of values, so none of it is returned.',
+      data: { reason: 'result_too_large' },
+    });
+  });
+
+  it.each([
+    [
+      'names of columns, which every row repeats',
+      `SELECT 1 AS "${'n'.repeat(9000)}" FROM range(6000)`,
+    ],
+    ['short values', 'SELECT * FROM (SELECT range(400) AS l FROM range(9000)), (SELECT 1)'],
+    // 20 bytes each: two brackets, a comma, a space and 16.
+    ['lists of nothing', 'SELECT list([]) AS l FROM range(2600000)'],
+    // 154 bytes each: 10 of text, a comma's 16 and 128.
+    ['records in a list', "SELECT list({'a': i % 7}) AS l FROM range(340000) t(i)"],
+  ])('of many %s is too large, too', async (_what, sql) => {
+    expect(await reasonOf(bridge.query(ctx, { limit: 10_000, sql }))).toBe('result_too_large');
+  });
+
+  it('is measured over the rows it returns, not over those left in the engine', async () => {
+    const { rows, truncated } = await bridge.query(ctx, { limit: 3, sql: megabytes(80) });
+    expect([rows.length, truncated]).toEqual([3, true]);
+    const none = await bridge.query(ctx, { limit: 0, sql: megabytes(80) });
+    expect([none.rows.length, none.truncated]).toEqual([0, true]);
+  });
+
+  it('keeps its order, its types and the values of two columns of one name', async () => {
+    const sql =
+      "SELECT i, i AS i, i % 7 = 0 AS b, [i, NULL] AS l, {'k': i::VARCHAR} AS s FROM range(30000) t(i) ORDER BY i % 100 DESC, i";
+    const { columns, rows } = await bridge.query(ctx, { limit: 10_000, sql });
+    expect(rows).toHaveLength(10_000);
+    expect(rows[0]).toEqual({ i: '99', i_1: '99', b: false, l: ['99', null], s: { k: '99' } });
+    expect(rows[300]).toMatchObject({ i: '98' });
+    // Each remainder has 300 rows, so the last one returned is the 100th of remainder 66.
+    expect(rows.at(-1)).toMatchObject({ i: '9966' });
+    expect(columns).toEqual(Object.keys(rows[0] ?? {}));
+  });
+
+  it('is kept up to 1 GB of values, and not at all past that', async () => {
+    // 16 bytes for each of 32 values and 2,000 letters: 1 GB is about 397,000 rows.
+    const wide = (rows: number) =>
+      `SELECT repeat('a', 2000 + (i % 2)::INTEGER) AS x, ${Array.from({ length: 31 }, (_, n) => `NULL AS n${n}`).join()} FROM range(${rows}) t(i)`;
+    await expect(keep('df_LARGE_00001', wide(430_000))).rejects.toMatchObject({
+      message:
+        'The result has more than 1 GB of values, the most one table holds, so it was not kept.',
+      data: { reason: 'result_too_large' },
+    });
+    expect(await names()).toEqual(['df_QUERY_00001']);
+    expect((await keep('df_LARGE_00001', wide(370_000))).row_count).toBe(370_000);
+  }, 60_000);
+
+  it('is kept with 1,000 columns, and not with one more', async () => {
+    const columns = (n: number) => `SELECT ${Array.from({ length: n }, (_, i) => `${i} AS c${i}`)}`;
+    expect((await keep('df_WIDE0_01000', columns(1000))).columns).toHaveLength(1000);
+    await expect(keep('df_WIDE0_01001', columns(1001))).rejects.toMatchObject({
+      message:
+        'The result has 1,001 columns, and one table holds at most 1,000, so it was not kept.',
+      data: { reason: 'result_too_large' },
+    });
+    expect(await names()).toEqual(['df_QUERY_00001', 'df_WIDE0_01000']);
+  });
+
+  it('is too large when the engine has no memory left for it', async () => {
+    vi.spyOn(DuckdbProvider.prototype, 'query').mockRejectedValueOnce(
+      new McpError(
+        JsonRpcErrorCode.DatabaseError,
+        'Out of Memory Error: could not allocate block',
+        {
+          reason: 'sql_execution_error',
+        },
+      ),
+    );
+    await expect(bridge.query(ctx, { limit: 1, sql: 'SELECT 1' })).rejects.toMatchObject({
+      message: 'The query, or its result, needs more memory than there is for one.',
+      data: { reason: 'result_too_large' },
+    });
+  });
+
+  it('is not kept either when the rows to return with it are over 50 MB', async () => {
+    expect(await reasonOf(keep('df_LARGE_00002', megabytes(60), 60))).toBe('result_too_large');
+    expect(await names()).toEqual(['df_QUERY_00001']);
+    const kept = await keep('df_LARGE_00002', megabytes(60), 2);
+    expect([kept.rows.length, kept.row_count, kept.truncated]).toEqual([2, 60, true]);
+  });
+});
+
+describe('SQL', () => {
+  beforeEach(async () => {
+    await openEmpty();
+    await fill('df_QUERY_00001', 5);
+  });
+  const failure = (sql: string, registerAs?: string): Promise<{ data?: any; message: string }> =>
+    bridge.query(ctx, { limit: 5, registerAs, sql }).then(
+      () => ({ message: 'no failure' }),
+      (error) => error,
+    );
+
+  it.each([
+    'SELECT * FROM "df_AAAAA_\nAAAAA"',
+    'SELECT * FROM "df_QUERY_0000"',
+    'SELECT * FROM "df_QUERY_00002 "',
+    'SELECT * FROM query(\'SELECT * FROM "df_QUERY_\n00001"\')',
+  ])('that names no staged table gets no name of one in the error: %j', async (sql) => {
+    for (const registerAs of [undefined, 'df_OTHER_00001']) {
+      const { data, message } = await failure(sql, registerAs);
+      expect(message + JSON.stringify(data)).not.toMatch(/df_QUERY_00001/i);
+      expect(['invalid_sql', 'missing_table']).toContain(data.reason);
+    }
+  });
+
+  it('that fails on a table it names is told so by that name', async () => {
+    const { message } = await failure('SELECT df_query_00001.nn FROM df_query_00001');
+    expect(message).toContain('df_QUERY_00001');
+  });
+
+  it.each([
+    ['plainly', "SELECT json_serialize_plan('SELECT 1')"],
+    ['in capitals', "SELECT JSON_Serialize_Plan('SELECT 1')"],
+    ['in quotes', `SELECT "json_serialize_plan" /* */ ('SELECT 1')`],
+    ['in quotes and capitals', `SELECT "JSON_Serialize_Plan"('SELECT 1')`],
+    ['with its schema', "SELECT system.main.json_serialize_plan('SELECT 1')"],
+    ['after its argument', "SELECT ('SELECT 1').json_serialize_plan()"],
+    ['in a kept result', "SELECT json_serialize_plan('SELECT 1')", 'df_OTHER_00001'],
+    ['in query()', "FROM query('SELECT json_serialize_plan(''SELECT 1'')')"],
+    ['in query() with dollars', "FROM query($$SELECT json_serialize_plan('SELECT 1')$$)"],
+    ['in query() with an escape', "FROM query(E'SELECT json\\x5fserialize_plan(\\'SELECT 1\\')')"],
+    ['in query() in two parts', "FROM query('SELECT json_serialize'\n'_plan(''SELECT 1'')')"],
+    ['in query() in query()', "FROM query('FROM query(E''SELECT json\\x5fserialize_plan(1)'')')"],
+  ])('that calls json_serialize_plan %s is refused', async (_how, sql, registerAs?: string) => {
+    const { data, message } = await failure(sql, registerAs);
+    expect(data?.reason).toBe('denied_function');
+    expect(message).toContain('json_serialize_plan');
+  });
+
+  it.each([
+    ["SELECT 'json_serialize_plan' AS n", 'json_serialize_plan'],
+    ['SELECT 1 AS query', 1],
+    ["SELECT * FROM query('SELECT 1 AS n')", 1],
+    ["SELECT json_serialize_sql('SELECT 1') LIKE '%SELECT_NODE%' AS n", true],
+  ])('may still say %s', async (sql, value) => {
+    const { rows } = await bridge.query(ctx, { limit: 1, sql });
+    expect(Object.values(rows[0] ?? {})).toEqual([value]);
+  });
+
+  it('keeps no more rows than one table holds, wherever its texts and brackets end', async () => {
+    for (const sql of [
+      "SELECT E'\\' ' AS a, i FROM range(3000000) t(i)) LIMIT 3000000 --",
+      'SELECT i FROM range(3000000) t(i)) AS a, (SELECT 1',
+      'SELECT i FROM range(3000000) t(i)) LIMIT 3000000 /* /* */',
+    ]) {
+      expect((await failure(sql, 'df_OTHER_00001')).data?.reason).toBe('invalid_sql');
+      expect((await failure(sql)).data?.reason).toBe('invalid_sql');
+    }
+    expect(await names()).toEqual(['df_QUERY_00001']);
+  });
+
+  it('that fails on a value is quoted nowhere but as it was written', async () => {
+    const { data, message } = await failure(
+      "SELECT CAST('tea' || n AS INTEGER) FROM df_QUERY_00001",
+    );
+    expect(data.reason).toBe('sql_execution_error');
+    expect(message).toContain('tea0');
+    expect(message).not.toMatch(/LINE|query\(|LIMIT/);
   });
 });

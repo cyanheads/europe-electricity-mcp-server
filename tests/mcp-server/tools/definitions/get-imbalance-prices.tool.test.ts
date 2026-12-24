@@ -448,7 +448,7 @@ describe('the areas prices and volumes are filed under', () => {
     const recent = await tools.call(getImbalancePrices, { areas: ['Cyprus'] });
     expect(recent.data).toMatchObject({ outcome: 'not_yet_published', rows: [], summary: [] });
     expect(recent.data.notes).toContain(
-      'Nothing recent is published for CY. Pass from and to to read an earlier window.',
+      'Nothing recent is published for CY. Ask for an earlier time.',
     );
     const earlier = await tools.call(getImbalancePrices, {
       areas: ['Cyprus'],

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Staged tables: one shared SQL canvas per tenant, with limits on rows per table and per canvas.
+ * @fileoverview Staged tables: one shared SQL canvas per tenant, with limits on each table, on the canvas and on each answer.
  *
  * The canvas id gives access to every table on it, so it never leaves this module. Callers know tables by name.
  *
@@ -16,37 +16,40 @@ import type {
   TableInfo,
 } from '@cyanheads/mcp-ts-core/canvas';
 import { config } from '@cyanheads/mcp-ts-core/config';
-import {
-  forbidden,
-  McpError,
-  notFound,
-  timeout,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { forbidden, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
+import {
+  ANSWER_SIZE,
+  canonicalName,
+  inTerms,
+  missingTable,
+  NAME_CHARACTERS,
+  select,
+  TABLE_ROW_BYTES,
+  TABLE_SIZE,
+  tooLarge,
+  withCanonicalNames,
+} from '@/services/canvas/select.js';
+import { createTurns } from '@/services/canvas/turns.js';
 import { parseWindow } from '@/services/time/window.js';
 
 const MAX_TABLE_ROWS = 2_000_000;
-const MAX_CANVAS_ROWS = 6_000_000;
+const MAX_TABLE_COLUMNS = 1000;
+/** What all tables of one canvas may hold together. */
+const MAX_ON_CANVAS = { bytes: 3 * TABLE_SIZE.bytes, rows: 6_000_000, tables: 100 };
 const TABLE_TTL_MS = 24 * 60 * 60 * 1000;
 const QUERY_TIMEOUT_MS = 30_000;
+const QUERIES_AT_ONCE = 2;
 /** Rows written before other work gets a turn. */
 const ROWS_PER_TURN = 5000;
-
-const NAME_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-/** What a staged table can be called: `df_7K2QX_M04TB`. Read in any case. */
-export const TABLE_NAME = /^df_[A-Za-z0-9]{5}_[A-Za-z0-9]{5}$/;
-const TABLE_NAMES_IN_SQL = /\bdf_[a-z0-9]{5}_[a-z0-9]{5}\b/gi;
-
-/** SQL in parts: quoted text and names, comments, and single characters. */
-const SQL_PARTS =
-  /'(?:[^']|'')*(?:'|$)|"[^"]*(?:"|$)|\$(\w*)\$(?:.*?\$\1\$|.*$)|--[^\n]*|\/\*(?:.*?\*\/|.*$)|./gs;
 
 /** `ctx.state` keys under which the call that made each table is kept. */
 const RECORD_PREFIX = 'staged/';
 const RecordSchema = z.object({
   arguments: z.record(z.string(), z.unknown()),
   created_at: z.string(),
+  row_count: z.number(),
+  size_bytes: z.number(),
   source_tool: z.string(),
 });
 type TableRecord = z.infer<typeof RecordSchema>;
@@ -73,10 +76,9 @@ export interface Staged {
 }
 
 /** One staged table as `eurogrid_dataframe_describe` returns it. */
-export interface StagedTable extends TableRecord {
+export interface StagedTable extends Omit<TableRecord, 'size_bytes'> {
   columns: { name: string; type: string }[];
   expires_at: string;
-  row_count: number;
   table: string;
 }
 
@@ -102,8 +104,9 @@ export interface CanvasBridge {
   /** False when there was no such table. */
   drop(ctx: Context, table: string): Promise<boolean>;
   /**
-   * Runs one SELECT for at most 30 seconds. Fails with the reasons of the framework's SQL gate, as `query_timeout`, or as
-   * `result_too_large` when a result to keep has more rows than a table holds.
+   * Runs one SELECT, two at a time for each tenant, for at most 30 seconds with the wait. Fails with the reasons of the
+   * framework's SQL gate, as `query_timeout`, or as `result_too_large` when the rows to return pass 50 MB or a result to keep
+   * is more than a table holds.
    */
   query(
     ctx: Context,
@@ -114,42 +117,55 @@ export interface CanvasBridge {
 }
 
 export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
-  const inTurn = createTurns();
+  /** One table at a time is added, so that tables staged together can't pass the limits of the canvas between them. */
+  const toAdd = createTurns(1);
+  const toQuery = createTurns(QUERIES_AT_ONCE);
 
   /** The tenant's canvas, or undefined when nothing is staged. */
   const liveCanvas = (ctx: Context) =>
     canvas.acquireShared(ctx, { create: false, onReplace: () => forgetTables(ctx) });
 
-  /** Records the call that made a table, which is what makes it known. Returns when it expires. */
-  async function record(ctx: Context, instance: CanvasInstance, table: string, made: TableRecord) {
-    await ctx.state.set(RECORD_PREFIX + table, made);
-    const [info] = await instance.describe({ tableName: table, signal: ctx.signal });
-    if (!info) throw missingTable(table);
-    return expiryOf(info, instance);
+  /** Runs a query within the time limit, waiting included, and words its errors. `named` is all the text the caller sent. */
+  async function timed<T>(
+    ctx: Context,
+    named: string,
+    query: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const limit = AbortSignal.timeout(QUERY_TIMEOUT_MS);
+    const signal = AbortSignal.any([ctx.signal, limit]);
+    try {
+      return await toQuery(ctx, signal, () => query(signal));
+    } catch (error) {
+      if (limit.aborted && !ctx.signal.aborted) {
+        throw timeout(
+          `The query was stopped after ${QUERY_TIMEOUT_MS / 1000} seconds.`,
+          { reason: 'query_timeout' },
+          { cause: error },
+        );
+      }
+      throw inTerms(error, named);
+    }
   }
 
   return {
     async stage(ctx, { arguments: args, columns, rowCount, rows, tool }) {
       if (rowCount > MAX_TABLE_ROWS) return { notice: tooManyRows(rowCount, args) };
-      return await inTurn(ctx, async () => {
+      return await toAdd(ctx, ctx.signal, async () => {
         const instance = await canvas.acquireShared(ctx, { onReplace: () => forgetTables(ctx) });
-        const dropped = await makeRoom(ctx, instance, rowCount);
         const table = newTableName();
-        const { rowCount: written } = await instance.registerTable(table, inBatches(rows), {
+        await instance.registerTable(table, inBatches(rows), {
           schema: columns,
           signal: ctx.signal,
           ttlMs: TABLE_TTL_MS,
         });
-        const expires_at = await record(ctx, instance, table, {
-          arguments: args,
-          created_at: new Date().toISOString(),
-          source_tool: tool,
-        });
+        const { dropped, expires_at, row_count } = await orDrop(instance, table, () =>
+          admit(ctx, instance, table, { arguments: args, source_tool: tool }),
+        );
         const notice = droppedNotice(dropped);
         return {
           staged: {
             table,
-            row_count: written,
+            row_count,
             expires_at,
             next: 'Columns: eurogrid_dataframe_describe. SQL: eurogrid_dataframe_query.',
           },
@@ -158,58 +174,70 @@ export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
       });
     },
 
-    async query(ctx, { limit, registerAs, sql: written }) {
+    async query(ctx, { limit, registerAs = '', sql: written }) {
       const instance = await liveCanvas(ctx);
       if (!instance) throw missingTable();
-      // The canvas renews the tables it finds in the SQL by their exact names.
-      const sql = written.replace(TABLE_NAMES_IN_SQL, canonicalName);
-      const options = {
-        denySystemCatalogs: true,
-        preview: limit,
-        // At least one row, to see whether there are any when the caller asked for none.
-        rowLimit: Math.max(limit, 1),
-      };
-      if (registerAs === undefined) {
-        const { columns, rowCount, rows, truncated } = await run(ctx, (signal) =>
-          instance.query(sql, { ...options, signal }),
-        );
-        // Of two columns with one name, the second is called something else in the rows.
-        const isAmbiguous = new Set(columns).size < columns.length;
-        return {
-          columns: isAmbiguous && rows[0] ? Object.keys(rows[0]) : columns,
-          rows,
-          row_count: rows.length,
-          truncated: truncated === true || rowCount > rows.length,
-        };
-      }
-
+      const sql = withCanonicalNames(written);
       const table = canonicalName(registerAs);
-      // One row more than fits shows that a result is too large. The SQL keeps its line numbers, for the errors.
-      const bounded = `SELECT * FROM (${withoutEnd(sql)}) LIMIT ${MAX_TABLE_ROWS + 1}`;
-      const { columns, rowCount, rows } = await run(ctx, (signal) =>
-        instance.query(bounded, { ...options, registerAs: table, signal, ttlMs: TABLE_TTL_MS }),
-      );
-      if (rowCount > MAX_TABLE_ROWS) {
-        await instance.drop(table);
-        throw validationError(
-          `The result has more than ${count(MAX_TABLE_ROWS)} rows, the most one table holds, so it was not kept.`,
-          { reason: 'result_too_large' },
-        );
-      }
-      return await inTurn(ctx, async () => {
-        const dropped = await makeRoom(ctx, instance, 0, table);
-        const expires_at = await record(ctx, instance, table, {
-          arguments: { sql },
-          created_at: new Date().toISOString(),
-          source_tool: 'eurogrid_dataframe_query',
-        });
-        return {
-          columns,
-          rows,
-          row_count: rowCount,
-          truncated: rowCount > rows.length,
-          registered: { table, expires_at, dropped },
+      return await timed(ctx, `${sql} ${table}`, async (signal) => {
+        /** The first rows of some SQL. For none, one is read all the same, to see whether there are any. */
+        const read = async (from: string) => {
+          const rowLimit = Math.max(limit, 1);
+          return await select(instance, from, {
+            preview: limit,
+            rowLimit,
+            rows: rowLimit + 1,
+            signal,
+            size: ANSWER_SIZE,
+          });
         };
+        if (table === '') {
+          const { columns, rowCount, rows, truncated } = await read(sql);
+          return {
+            columns,
+            rows,
+            row_count: rows.length,
+            truncated: truncated === true || rowCount > rows.length,
+          };
+        }
+
+        const { columns, rowCount } = await select(instance, sql, {
+          preview: 0,
+          registerAs: table,
+          // One more than fits shows that there are too many.
+          rows: MAX_TABLE_ROWS + 1,
+          signal,
+          size: TABLE_SIZE,
+          ttlMs: TABLE_TTL_MS,
+        });
+        return await orDrop(instance, table, async () => {
+          if (rowCount > MAX_TABLE_ROWS) {
+            throw tooLarge(
+              `The result has more than ${count(MAX_TABLE_ROWS)} rows, the most one table holds, so it was not kept.`,
+            );
+          }
+          if (columns.length > MAX_TABLE_COLUMNS) {
+            throw tooLarge(
+              `The result has ${count(columns.length)} columns, and one table holds at most ${count(MAX_TABLE_COLUMNS)}, so it was not kept.`,
+            );
+          }
+          const { rows } = await read(`FROM ${table}`);
+          // The query is done, so what is left isn't held to its time. It keeps its turn, though: until a table is admitted,
+          // nothing counts it.
+          const { dropped, expires_at } = await toAdd(ctx, ctx.signal, () =>
+            admit(ctx, instance, table, {
+              arguments: { sql },
+              source_tool: 'eurogrid_dataframe_query',
+            }),
+          );
+          return {
+            columns,
+            rows,
+            row_count: rowCount,
+            truncated: rowCount > rows.length,
+            registered: { table, expires_at, dropped },
+          };
+        });
       });
     },
 
@@ -239,46 +267,83 @@ export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
   };
 }
 
-/** Runs one task at a time for each tenant, so that tables staged together can't pass the canvas limit between them. */
-function createTurns(): <T>(ctx: Context, task: () => Promise<T>) => Promise<T> {
-  const last = new Map<string, Promise<unknown>>();
-  return async (ctx, task) => {
-    const tenant = ctx.tenantId ?? '';
-    const before = last.get(tenant);
-    const mine = (async () => {
-      await before?.catch(() => {});
-      ctx.signal.throwIfAborted();
-      return task();
-    })();
-    last.set(tenant, mine);
-    try {
-      return await mine;
-    } finally {
-      if (last.get(tenant) === mine) last.delete(tenant);
-    }
-  };
+/** Drops a table just made when `task` fails, since the caller will never know of it. */
+async function orDrop<T>(
+  instance: CanvasInstance,
+  table: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await task();
+  } catch (error) {
+    await instance.drop(table);
+    throw error;
+  }
 }
 
-/** Drops the tables used longest ago until `rows` more fit, but never `except`. Returns how many went. */
+/**
+ * Makes room for a new table and records the call that made it, which is what makes it known. `dropped` is how many others
+ * went for it.
+ */
+async function admit(
+  ctx: Context,
+  instance: CanvasInstance,
+  table: string,
+  made: Pick<TableRecord, 'arguments' | 'source_tool'>,
+): Promise<{ dropped: number; expires_at: string; row_count: number }> {
+  const { signal } = ctx;
+  const [info] = await instance.describe({ tableName: table, signal });
+  if (!info) throw missingTable(table);
+  const { rows } = await instance.query(
+    `SELECT coalesce(sum(${TABLE_ROW_BYTES}), 0)::DOUBLE AS bytes FROM ${table}`,
+    { signal },
+  );
+  const record: TableRecord = {
+    ...made,
+    created_at: new Date().toISOString(),
+    row_count: info.rowCount,
+    size_bytes: Number(rows[0]?.bytes),
+  };
+  const dropped = await makeRoom(ctx, instance, record);
+  await ctx.state.set(RECORD_PREFIX + table, record);
+  return { dropped, expires_at: expiryOf(info, instance), row_count: info.rowCount };
+}
+
+/** Drops the tables used longest ago until one more fits on the canvas. Returns how many went. */
 async function makeRoom(
   ctx: Context,
   instance: CanvasInstance,
-  rows: number,
-  except?: string,
+  added: TableRecord,
 ): Promise<number> {
-  const tables = await instance.describe({ signal: ctx.signal });
-  let total = tables.reduce((sum, { rowCount }) => sum + rowCount, rows);
+  const records = new Map(
+    [...(await allRecords(ctx))].map(([key, value]) => [key, RecordSchema.parse(value)]),
+  );
+  let tables = records.size + 1;
+  let rows = added.row_count;
+  let bytes = added.size_bytes;
+  for (const { row_count, size_bytes } of records.values()) {
+    rows += row_count;
+    bytes += size_bytes;
+  }
+  const isOver = () =>
+    tables > MAX_ON_CANVAS.tables || rows > MAX_ON_CANVAS.rows || bytes > MAX_ON_CANVAS.bytes;
+  if (!isOver()) return 0;
+
   // Every table has the same lifetime and each use renews it, so the first to expire was used longest ago.
-  const oldestFirst = tables
-    .filter(({ name }) => name !== except)
-    .sort((a, b) => (a.expiresAt ?? '').localeCompare(b.expiresAt ?? ''));
+  const live = await instance.describe({ signal: ctx.signal });
+  const expiry = new Map(live.map(({ expiresAt, name }) => [RECORD_PREFIX + name, expiresAt]));
+  const expiresAt = (key: string) => expiry.get(key) ?? '';
   let dropped = 0;
-  for (const { name, rowCount } of oldestFirst) {
-    if (total <= MAX_CANVAS_ROWS) break;
-    await instance.drop(name);
-    await ctx.state.delete(RECORD_PREFIX + name);
-    total -= rowCount;
-    dropped++;
+  for (const [key, { row_count, size_bytes }] of [...records].sort(([a], [b]) =>
+    expiresAt(a).localeCompare(expiresAt(b)),
+  )) {
+    if (!isOver()) break;
+    // One that has expired only leaves its record behind.
+    if (await instance.drop(key.slice(RECORD_PREFIX.length))) dropped++;
+    await ctx.state.delete(key);
+    tables--;
+    rows -= row_count;
+    bytes -= size_bytes;
   }
   return dropped;
 }
@@ -301,11 +366,11 @@ async function tablesOn(
   return [...live]
     .flatMap(([key, info]) => {
       if (!records.has(key)) return [];
+      const { size_bytes: _, ...record } = RecordSchema.parse(records.get(key));
       return {
         table: info.name,
-        ...RecordSchema.parse(records.get(key)),
+        ...record,
         expires_at: expiryOf(info, instance),
-        row_count: info.rowCount,
         columns: info.columns.map(({ engineType, name, type }) => ({
           name,
           type: engineType ?? type,
@@ -335,42 +400,6 @@ async function forgetTables(ctx: Context): Promise<void> {
 /** A table goes with its canvas, which has a last day of its own. */
 function expiryOf({ expiresAt }: TableInfo, instance: CanvasInstance): string {
   return expiresAt && expiresAt < instance.expiresAt ? expiresAt : instance.expiresAt;
-}
-
-/** Runs a query within the time limit, and puts its errors in terms of the tools. */
-async function run<T>(ctx: Context, query: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const limit = AbortSignal.timeout(QUERY_TIMEOUT_MS);
-  try {
-    return await query(AbortSignal.any([ctx.signal, limit]));
-  } catch (error) {
-    if (limit.aborted && !ctx.signal.aborted) {
-      throw timeout(
-        `The query was stopped after ${QUERY_TIMEOUT_MS / 1000} seconds.`,
-        { reason: 'query_timeout' },
-        { cause: error },
-      );
-    }
-    if (!(error instanceof McpError)) throw error;
-    // The framework's own wording for these two sends the caller to tools that can be off or refuse.
-    const table = String(error.data?.tableName);
-    if (error.data?.reason === 'missing_table') throw missingTable(table, error);
-    if (error.data?.reason === 'register_as_clash') {
-      throw validationError(
-        `A table named ${table} is already staged.`,
-        { reason: 'register_as_clash', tableName: table },
-        { cause: error, literals: [table] },
-      );
-    }
-    throw error;
-  }
-}
-
-function missingTable(table?: string, cause?: unknown): McpError {
-  return notFound(
-    table ? `No table ${table} is staged.` : 'No table is staged.',
-    { reason: 'missing_table', ...(table && { tableName: table }) },
-    { cause, ...(table && { literals: [table] }) },
-  );
 }
 
 /** Over HTTP without a login every caller is the same tenant, and a table's name is what keeps it to those who staged it. */
@@ -408,20 +437,6 @@ async function* inBatches<T>(rows: Iterable<T>): AsyncGenerator<T> {
 function newTableName(): string {
   const part = () => idGenerator.generateRandomString(5, NAME_CHARACTERS);
   return `df_${part()}_${part()}`;
-}
-
-/** SQL up to its last part that is more than a semicolon, a space or a comment. */
-function withoutEnd(sql: string): string {
-  let end = 0;
-  for (const { 0: part, index } of sql.matchAll(SQL_PARTS)) {
-    if (!/^(?:;|\s|--|\/\*)/.test(part)) end = index + part.length;
-  }
-  return sql.slice(0, end);
-}
-
-/** The spelling a table is kept under. SQL ignores case, but the canvas looks names up as they are written. */
-function canonicalName(name: string): string {
-  return TABLE_NAME.test(name) ? `df${name.slice(2).toUpperCase()}` : name;
 }
 
 function count(rows: number): string {

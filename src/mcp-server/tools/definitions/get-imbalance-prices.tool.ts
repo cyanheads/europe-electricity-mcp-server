@@ -43,7 +43,7 @@ import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
 import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower, roundPrice } from '@/services/rounding.js';
 import { aggregate } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
@@ -248,6 +248,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
       ensured,
       areas: await eachSlice(call.areas, ctx.signal, (area) =>
         readArea(read, area, {
+          files: filesRead([...call.searched, ensured]),
           isPending: (dataset) =>
             [...ensured.pending, ...ensured.failed.map(({ file }) => file)].some(
               (file) => file.dataset === dataset,
@@ -347,6 +348,7 @@ function readArea(
   read: ReadSlice,
   { record, span, zone }: AreaWindow,
   opts: {
+    files: readonly FileKey[];
     isPending: (dataset: 'imbalance_prices' | 'imbalance_volumes') => boolean;
     resolutions: readonly Resolution[];
   },
@@ -371,16 +373,16 @@ function readArea(
       areas: volumeAreas,
       span: whole,
     }),
-    newestPrice: newestInterval(db, {
-      dataset: 'imbalance_prices',
-      columns: ['surplus', 'deficit'],
-      areas: priceAreas,
-    }).get(record.eic),
-    newestVolumes: newestInterval(db, {
-      dataset: 'imbalance_volumes',
-      columns: ['volume'],
-      areas: volumeAreas,
-    }),
+    newestPrice: newestInterval(
+      db,
+      { dataset: 'imbalance_prices', columns: ['surplus', 'deficit'], areas: priceAreas },
+      opts.files,
+    ).get(record.eic),
+    newestVolumes: newestInterval(
+      db,
+      { dataset: 'imbalance_volumes', columns: ['volume'], areas: volumeAreas },
+      opts.files,
+    ),
   }));
 
   const volumes = addUp(ofColumn(stored.volumes, 'volume'), sources.length);

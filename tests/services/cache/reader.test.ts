@@ -18,7 +18,7 @@ import {
   readStorageLevels,
   readVersions,
 } from '@/services/cache/reader.js';
-import type { NoticeVersion } from '@/services/types.js';
+import type { FileKey, NoticeVersion } from '@/services/types.js';
 import { type Seed, type SeedSeries, seedCache } from '../../helpers/seed-cache.js';
 import { plain, utc } from '../../helpers/stored-values.js';
 import { useTempDir } from '../../helpers/temp-dir.js';
@@ -196,9 +196,11 @@ describe('series', () => {
 });
 
 describe('the newest interval', () => {
-  const newest = (areas?: string[]) =>
+  const months = (...periods: string[]) =>
+    periods.map((period): FileKey => ({ dataset: 'load', period }));
+  const newest = (areas?: string[], files = months('2026-05', '2026-06', '2026-07')) =>
     Object.fromEntries(
-      newestInterval(db, { dataset: 'load', columns: ['load'], ...(areas && { areas }) }),
+      newestInterval(db, { dataset: 'load', columns: ['load'], ...(areas && { areas }) }, files),
     );
 
   it('is the last with a value, in whichever file each area has one', () => {
@@ -219,6 +221,21 @@ describe('the newest interval', () => {
     expect(newest()).toEqual(expected);
     expect(newest(['A', 'B', 'D'])).toEqual({ A: expected.A, B: expected.B });
     expect(newest([])).toEqual({});
+  });
+
+  it('is looked for in the files given and in no other', () => {
+    seed({
+      series: ['2026-05-01', '2026-06-01', '2026-07-01'].map((day) =>
+        load('A', `${day} 10:00`, [1]),
+      ),
+    });
+    const june = { A: span('2026-06-01 10:00', '2026-06-01 11:00') };
+    expect(newest(['A'], months('2026-06'))).toEqual(june);
+    expect(newest(undefined, months('2026-06', '2026-05'))).toEqual(june);
+    // A file of another dataset for July, and one that isn't stored.
+    const others: FileKey[] = [{ dataset: 'prices', period: '2026-07' }, ...months('2026-08')];
+    expect(newest(['A'], [...months('2026-06'), ...others])).toEqual(june);
+    expect(newest(['A'], others)).toEqual({});
   });
 
   it('passes over a day without a value', () => {
@@ -333,6 +350,7 @@ describe('tables', () => {
     expect(weeks(['AT'])).toEqual(['AT 2026-1']);
   });
 
+  const JULY: FileKey = { dataset: 'load_forecast_long', period: '2026-07' };
   const range = (start: string, resolution: string, more = {}) => ({
     ...{ area: 'A', horizon: 'week_ahead', minMw: 1, maxMw: 2, resolution, start: utc(start) },
     ...more,
@@ -349,18 +367,22 @@ describe('tables', () => {
         range('2026-07-09', 'P1D', { horizon: 'month_ahead' }),
       ],
     });
-    const found = readLoadRanges(db, 'week_ahead', span('2026-07-09 00:00', '2026-07-10 00:00'));
+    const day = span('2026-07-09 00:00', '2026-07-10 00:00');
+    const found = readLoadRanges(db, 'week_ahead', day, [JULY]);
     expect(found.map(({ area, start }) => [area, start])).toEqual([
       ['B', utc('2026-07-03')],
       ['A', utc('2026-07-09')],
     ]);
-    const inB = readLoadRanges(db, 'week_ahead', span('2026-07-09 12:00', '2026-07-10'), ['B']);
-    expect(inB).toHaveLength(1);
+    const noon = span('2026-07-09 12:00', '2026-07-10');
+    expect(readLoadRanges(db, 'week_ahead', noon, [JULY], ['B'])).toHaveLength(1);
+    // A file that wasn't asked for is not looked in.
+    expect(readLoadRanges(db, 'week_ahead', day, [{ ...JULY, period: '2026-06' }])).toEqual([]);
   });
 
   it('refuse a forecast range of a length that is neither', () => {
     seed({ loadRanges: [range('2026-07-08', 'P1M')] });
-    expect(() => readLoadRanges(db, 'week_ahead', span('2026-07-01', '2026-08-01'))).toThrow('P1M');
+    const month = span('2026-07-01', '2026-08-01');
+    expect(() => readLoadRanges(db, 'week_ahead', month, [JULY])).toThrow('P1M');
   });
 });
 

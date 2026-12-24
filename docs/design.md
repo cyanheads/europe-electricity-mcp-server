@@ -48,7 +48,7 @@ A cap is the number of rows that come to about 1 MB of JSON, measured on real an
 | Cheapest and dearest zones yesterday | `get_prices {from: "yesterday", to: "yesterday", limit: 0}`: `summary` is sorted by mean |
 | Spain's solar share last month, hour by hour | `get_generation {areas: ["Spain"], fuels: ["solar"], from: "2026-11", to: "2026-11", limit: 720}`: `share` on each row |
 | Is France exporting now, and to whom? | `get_flows {area: "France"}`: `latest`, then `borders[].newest` |
-| French reactors offline, how much, until when | `search_outages {areas: ["France"], fuels: ["nuclear"]}`: `totals`, then `expected_end`. For the energy lost to one cause, add `text: "environmental"` and dates: `unavailable_mwh` |
+| French reactors offline, how much, until when | `search_outages {areas: ["France"], fuels: ["nuclear"]}`: `totals`, then `expected_end`. For the energy lost to one cause, add `text: "environmental"` and dates: `unavailable_mwh`, and `totals.by_day` for the worst days |
 | Did a Norway–Germany cable outage move prices in southern Norway? | `search_outages {kind: "transmission", areas: ["NO2"], counterpart: "Germany", from: "2026-07", to: "2026-07"}`: a dead cable sorts first (T16). Then `get_prices {areas: ["NO2", "DE-LU"], from: "2026-07-18", to: "2026-07-20"}` |
 | Norway's reservoirs against the same week in other years | `get_hydro_storage {areas: ["Norway"]}` |
 | A named plant's month against its capacity | `get_unit_generation {units: ["Flamanville 3"], from: "2026-11", to: "2026-11"}` |
@@ -72,7 +72,7 @@ A cap is the number of rows that come to about 1 MB of JSON, measured on real an
 - **`notes`** hold facts about this answer: how a name was read, what an area doesn't publish, a stale copy. **`notice`** says how to go on: more rows, a lowered limit, files still loading, nothing matched.
 - **Rows** come by `start`, then area in request order, then fuel, counterpart or unit, so new data lands at the end. `total_rows` counts the whole window. A field without a value is left out. A coarser row over an incomplete period adds `unreported_intervals`.
 - **`format()`** renders the same values as Markdown. Strings that operators wrote are escaped and returned unchanged otherwise.
-- **`stage: true`** also puts every row of the window, at published resolution, in a table for SQL: `start` as `start_utc` (TIMESTAMP) and `start_local` (text with offset), an `end` as `end_local`, nested fields joined with underscores, lists as JSON text. The table records the call that made it, without the arguments that only shape the page (`limit`, `offset`, `resolution`).
+- **`stage: true`** also puts every row of the window, at published resolution, in a table for SQL: `start` as `start_utc` (TIMESTAMP) and `start_local` (text with offset), an `end` as `end_local`, for outages the expected end also as `end_utc` (TIMESTAMP), nested fields joined with underscores, lists as JSON text. The table records the call that made it, without the arguments that only shape the page (`limit`, `offset`, `resolution`).
 
 ### Limits on one call
 
@@ -81,8 +81,13 @@ A cap is the number of rows that come to about 1 MB of JSON, measured on real an
 | Window | The tool's longest window | `window_too_long`, with the first two windows to send |
 | Areas × days in `get_generation` and `get_imbalance_prices`, units × days in `get_unit_generation` | 15,000, which is 40 areas for a year. Whole days, without the hours that a clock change or different time zones add, counted before the files of the window are loaded. Without `to`, the newest month is read first to find the end | `request_too_large`, with the number of days, and of areas or units, that fit. Where one name stands for several, the hint counts names |
 | Rows in one staged table, from `stage` or `register_as` | 2,000,000, which is every price zone for a year | With `stage` the answer comes back without `staged`, and `notice` gives the row count and the days that fit; a query fails as `result_too_large` |
-| Rows staged on one canvas | 6,000,000 | The tables used longest ago are dropped until the new one fits |
-| One SQL query | 30 seconds | `query_timeout` |
+| Values and columns of one table from `register_as` | 1 GB, 1,000 columns. A value counts as its text and 16 bytes | `result_too_large` |
+| All tables on one canvas | 100 tables, 6,000,000 rows, 3 GB | The tables used longest ago are dropped until the new one fits |
+| Rows that one SQL query returns | 50 MB. A value counts as its text, its column's name and 16 bytes, a nested record as 128 more | `result_too_large`, never a part of them |
+| One SQL query | 30 seconds, the wait for its turn included. Two run at a time on one canvas; staging doesn't wait for them | `query_timeout` |
+| `sql` | 20,000 characters | `invalid_arguments` |
+| Any other name or text | 200 characters; the longest published one has 191 | `invalid_arguments` |
+| Entries in one list | 100 | `invalid_arguments`, which says to split the list |
 
 Long work is cut into slices, so that one call doesn't hold up the others: `eachSlice` reads one area, border, unit or part of a month file at a time, each in its own read transaction, and `pauser` breaks up loops over rows. Both check the call's signal. Rows are built for the page only, and `total_rows` comes from counting.
 
@@ -123,32 +128,34 @@ What a tool does beyond its schema. "Reads" names the [datasets](#datasets).
 - Partners follow R12. `coverage` has one entry per border, with the counterpart's code as `area`.
 - `net_position` is the published one for a scheduled basis, where there is one, and the sum of the borders otherwise; `method` says which.
 - An interval with one direction unpublished has no net flow, and a border that publishes one direction only has none at all: the other direction isn't zero. A note names it.
-- Figures over all borders leave out an interval that any border hasn't reported. A border that starts publishing inside the window counts from its first day with values.
+- Figures over all borders leave out an interval that any border hasn't reported, and a note counts them. Intervals that no border has published yet aren't counted; when that is the whole window, a note says so instead. A border that starts publishing inside the window counts from its first day with values.
 
 **`search_outages`** reads `generation_outages` and `units`; both transmission files; or `offshore_grid_outages`. R14 to R17 decide what counts.
 
 - "Now" is an instant inside a segment, and so are equal `from` and `to` timestamps, which is what the next page of "now" passes.
 - `asset` finds units and plants as R19 does, then notices whose asset name or code matches.
 - With a filter, a note says that totals cover the matching notices only: a unit also out for another reason at the time counts in full.
-- When nothing matches, `notice` names the filter to relax, and lists the five commonest comments when `text` excluded everything.
+- For borders with a transfer capacity, a note says that a row is one direction, from `area` to `counterpart`.
+- A filter that the kind has no data for fails as `filter_not_supported`. The hint names every such filter, and the kinds that take all the filters sent.
+- When nothing matches, `notice` names the filter to relax, and lists the five commonest comments when `text` excluded everything. For an `asset` that the registry doesn't know, it points to the kinds with lines and cables.
 - Some areas file a notice once in years, so `outcome` never says `not_reported` for areas without one. When nothing is found and the server knows of no notice from these areas, a note says that an empty answer doesn't show that nothing was out.
 
 **`get_imbalance_prices`** reads `imbalance_prices` and `imbalance_volumes` by R18, and states the payment rule of R13.
 
 - `status` is the least final one in a coarser row. Notes name the areas whose prices are final while the volume isn't, those that file zeros for a price that wasn't set, and those whose deficit price lies below the surplus price most of the time, where the payment rule can't be relied on.
 
-**`get_installed_capacity`** reads `installed_capacity` or `units`. `unit` or `status` without `by` is answered by unit, and a note says so.
+**`get_installed_capacity`** reads `installed_capacity` or `units`. `unit` or `status` without `by` is answered by unit, and a note says so. With `fuels`, a note names the years and areas that have other fuels but none of those.
 
 **`get_unit_generation`** reads `unit_generation` and `units`.
 
-- `coverage[].area` holds the unit code. A name that fits several plants (R19) returns the candidates, with their places, and no rows; the month files aren't loaded for it.
+- `coverage` has one entry per unit, with its code as `unit` in place of `area`. A name that fits several plants (R19) returns the candidates, with their places, and no rows; the month files aren't loaded for it.
 - `share_of_registered` is energy over registered capacity times reported hours, with the capacity in force at the time.
 
 **`get_hydro_storage`** reads every yearly `hydro_storage` file. Windows are ISO weeks. `earlier` compares the same ISO week of each earlier year with a value; week 53 is compared only with years that have one.
 
 **`list_reference`** is built in, except `known_issues`, which is read from the platform's help centre.
 
-**The dataframe tools** run on one canvas per tenant, through `services/canvas/canvas-bridge.ts`. Tables are named `df_XXXXX_XXXXX` and live for 24 hours from their last use. Queries go through the framework's gate for read-only SQL, without system catalogs. The name of a table is what gives access to it: over HTTP without authentication all callers share one canvas, so `dataframe_describe` there needs a table name. With `CANVAS_PROVIDER_TYPE=none` all three are listed as disabled.
+**The dataframe tools** run on one canvas per tenant, through `services/canvas/canvas-bridge.ts`. Tables are named `df_XXXXX_XXXXX` and live for 24 hours from their last use. Queries go through the framework's gate for read-only SQL, without system catalogs and `json_serialize_plan`. The name of a table is what gives access to it, so an error names only tables that the caller's own SQL names, and over HTTP without authentication all callers share one canvas, so `dataframe_describe` there needs a table name. With `CANVAS_PROVIDER_TYPE=none` all three are listed as disabled.
 
 ## Domain rules
 
@@ -181,7 +188,7 @@ Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra 
 
 **R9. Auctions.** Day-ahead: `Sequence` `1` where present, otherwise blank, is `main`. `2` is `second`, for DE-LU, AT and DE-AT-LU only; in Denmark it repeats the main price with more decimals and is ignored. The second auction never fills a gap in the main one and never decides the newest price. Before 1 October 2018 it is filed under `AT` while the main price is under `DE_AT_LU`. Intraday sequences 1 to 3 are separate series, and the third covers only part of the day.
 
-**R10. Fuels** (`data/fuels.ts`), each mapped from a published `ProductionType`: `biomass, energy_storage, lignite, coal_gas, gas, hard_coal, oil, oil_shale, peat, geothermal, pumped_storage, run_of_river, reservoir_hydro, marine, nuclear, other, other_renewable, solar, waste, wind_offshore, wind_onshore`. Groups: `wind`; `hydro` (run_of_river, reservoir_hydro, pumped_storage); `coal` (hard_coal, lignite); `fossil` (coal, coal_gas, gas, oil, oil_shale, peat); `renewable` (wind, solar, run_of_river, reservoir_hydro, biomass, geothermal, marine, other_renewable). Shares divide by the output of every fuel reported. `ActualConsumption` is storage charging and is never subtracted from output.
+**R10. Fuels** (`data/fuels.ts`), each mapped from a published `ProductionType`: `biomass, energy_storage, lignite, coal_gas, gas, hard_coal, oil, oil_shale, peat, geothermal, pumped_storage, run_of_river, reservoir_hydro, marine, nuclear, other, other_renewable, solar, waste, wind_offshore, wind_onshore`. Groups: `wind`; `hydro` (run_of_river, reservoir_hydro, pumped_storage); `coal` (hard_coal, lignite); `fossil` (coal, coal_gas, gas, oil, oil_shale, peat); `renewable` (wind, solar, run_of_river, reservoir_hydro, biomass, geothermal, marine, other_renewable). `coal` and `gas` together leave out `coal_gas`, which every `fuels` input says. Shares divide by the output of every fuel reported. `ActualConsumption` is storage charging and is never subtracted from output.
 
 **R11. Units filed twice.** A unit can appear under its zone and its control area, and one copy can lack values the other has. Output is one series per `GenerationUnitCode`, merged value by value. The registry keeps one entry per unit code and validity period, under the price zone. Where a unit is listed under two plants, the commissioned entry counts. A plant that lists no units, about a fifth of the registry, is kept as its own unit, with the plant's code, name and MW as the unit's, because notices are filed under it.
 
@@ -201,10 +208,11 @@ Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra 
 - For totals, a unit's available capacity at each instant is the lowest among its live notices, so overlapping notices count once.
 - A plant with a live notice of its own is one entry that takes in its units: at each instant it counts the larger of the plant's unavailable MW and its units' sum.
 - `by_fuel` adds up the entries. An asset without a registry match, or whose notices leave the available capacity blank, has no loss and counts in `units_without_installed`.
+- `by_day` (`outages/by-day.ts`) cuts the same losses at local midnight, each unit's in the clock of its area, so the days add up to `by_fuel`. It is there for a window of more than one date, and only when every file of the window was read, so that a 0 says that no notice takes anything away on that day.
 
 **R18. Imbalance areas** (`series/imbalance-volume.ts`). German prices are under `DE`, and before 22 June 2022 under `DE_LU`; volumes under the four control areas, which are summed. Italian prices are per zone and the volume is national (`volume_area: "IT"`). `Status` blank is `not_stated`, `Intermediate` is `provisional`.
 
-**R19. Unit names** (`units/match.ts`). Normalised as in R1, tried in order: unit code, plant code, exact unit name, exact plant name, every word of the input starting a word of the name, then the same for the registered location, since Czech plants are filed under abbreviations (`ETEM_______` is at Temelín). The first that finds anything decides. `ä`, `ö`, `ü`, `ø` and `å` also match as two letters, and "Saint" as "St". Numbers, single letters and Roman numerals have to stand alone: "1" doesn't match "12", nor "Block B" `Block A`, nor "II" `III`. "unit", "block", "blok" and "reactor" may be missing from the name when another word is left: "Flamanville unit 3" finds `FLAMANVILLE 3`, while "unit 3" alone finds nothing. Matches are grouped by country and base name: the plant's name without trailing numbers, single letters, Roman numerals and those four words. One group means all its units; more are ambiguous. A plant that was once registered without units stands for its units, and one that never had any gives way to one with units. Closed units without output are left out, with a note.
+**R19. Unit names** (`units/match.ts`). Normalised as in R1, tried in order: unit code, plant code, exact unit name, exact plant name, every word of the input starting a word of the name, then the same for the registered location, since Czech plants are filed under abbreviations (`ETEM_______` is at Temelín). The first that finds anything decides. `ä`, `ö`, `ü`, `ø` and `å` also match as two letters, and "Saint" as "St". Numbers, single letters and Roman numerals have to stand alone: "1" doesn't match "12", nor "Block B" `Block A`, nor "II" `III`. "unit", "block", "blok" and "reactor" may be missing from the name when another word is left: "Flamanville unit 3" finds `FLAMANVILLE 3`, while "unit 3" alone finds nothing. Matches are grouped by country and base name: the plant's name without trailing numbers, single letters, Roman numerals and those four words. One group means all its units; more are ambiguous. A plant that was once registered without units stands for its units, and one that never had any gives way to one with units: "Fessenheim" finds a hydro plant registered without units under exactly that name and goes on to `FESSENHEIM 1` and `2`. The exact name counts when no unit is found that way, or units of several plants. Closed units without output are left out, with a note.
 
 **R20. Known issues** (`entsoe/known-issues.ts`, `mcp-server/tools/explain-gaps.ts`). The help-centre article is read only when `coverage` has a `missing` gap or for the `known_issues` topic, and kept for an hour. An issue goes in `may_explain` when it names the dataset's number and no country, or the country of the area with the gap. A two-letter code names a country only where it is marked as one, as in `BZN|IE(SEM)` or `[DK]`, since "IT" and "AM" are also words. The days in its title decide whether it fits: one day, a range, or "since" with no end. Without any, it fits a gap that ended at most seven days before the report. Issues that name a day of the gap come first, then the newest report. A complete series never carries one. If the article can't be read, a note says so. Its body is HTML with one `<div id="issue-N">` per issue.
 
@@ -214,10 +222,10 @@ Matching ignores case, accents, hyphens, underscores, slashes, quotes and extra 
 
 1. **Expected intervals** are the window divided by the resolution in force: a UTC day takes the finest resolution with a value that day, else that of the nearest earlier day with one, else the nearest later day.
 2. **Present** counts expected intervals with a value (for generation, for any fuel). Consecutive absent intervals make one gap.
-3. A gap is **missing** when it lies before the series' newest value or its data is due (column "Due" below), otherwise **not_yet_published**.
+3. A gap is **missing** when it lies before the series' newest value or its data is due (column "Due" below), otherwise **not_yet_published**. The newest value, `newest`, is looked for in the files the answer is made from: those of the window, and those searched for the end of a window without `to`. Other files in the cache never count, so the same call gives the same answer whatever else is stored.
 4. **Outcome**, first that applies: `loading` (a file is pending); `complete` (nothing absent); `partial` (some values present); then `not_reported` (the area doesn't publish the dataset, or not in this window), `not_yet_published` (every gap is), `missing_upstream`.
 
-The area table knows datasets, not columns: Great Britain's net positions only come as totals. An area without a single value of a column, in a file that has covered a week or more, counts as `not_reported` for it.
+Where the area table doesn't list the dataset for an area, the envelope of every tool adds one note that says so and how to list the areas that have it. The table knows datasets, not columns: Great Britain's net positions only come as totals. An area without a single value of a column, in a file that has covered a week or more, counts as `not_reported` for it.
 
 The response's outcome is `loading` if any entry is, else the shared one when all agree, else `partial`. A past month absent from the export log is `missing_upstream`; a period before the dataset's first is `not_reported`, with a note naming the first. While `loading`, summaries and rows cover the loaded files only, and `notice` says so.
 
@@ -309,7 +317,7 @@ One SQLite file, `cache-v1.db`, through `node:sqlite` in WAL mode. One worker th
 
 1. Reads the export log if the last read is over 10 minutes old, and sorts the files into current, to load, and absent.
 2. Queues the ones to load. Concurrent calls share one load per file; four files are downloaded or stored at once, and one worker stores them one by one.
-3. Returns when all are in, or **45 seconds** after the call began. Loads go on after that, so the same call picks up from there. A cancelled call stops waiting; shutdown aborts the loads.
+3. Returns when all are in, or **30 seconds** after the call began: many clients give a call 60, and reading a long window for many areas needs a good part of them. Loads go on after that, so the same call picks up from there. A cancelled call stops waiting; shutdown aborts the loads.
 
 - **Stale copy:** when a newer file can't be fetched, or isn't in by then, the stored copy answers, with `stale_since` (its export time) and a note giving the reason, a refused login included. When it wasn't known in time whether there is a newer one, the note says that instead.
 - **A failed look at the log or the registry's folder** is remembered for 60 seconds, so that calls answer from the cache meanwhile. A file in a shape this version can't read isn't downloaded again until the platform rebuilds it.
@@ -371,6 +379,7 @@ Also test: Belgian imbalance prices, 2026-12-21 to 23 (288 intervals, mean 155.6
 - A notice's publication time can be later than its first announcement: a platform migration in late 2025 republished older notices.
 - Each process paces itself, so several on one account share its 100 requests a minute.
 - A long window that isn't stored yet can return `loading` on the first call.
+- A SQL answer is measured in the engine as its rows come, one more than asked for included, since that one tells whether there are more. For a moment, a new table can take a canvas past its limits, before others are dropped for it.
 
 **Not verified:** what the token endpoint answers for an expired password; loading speed on Linux; file locking and worker shutdown on Windows; why a few schedule borders publish one direction only.
 

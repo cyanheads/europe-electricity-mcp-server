@@ -10,8 +10,12 @@ import { FUELS, resolveFuels } from '@/data/fuels.js';
 import { resolveAreas } from '@/services/areas/resolve.js';
 import type { AreaResolution, AreaUse, DatasetId, Span } from '@/services/types.js';
 
-/** Most names one list takes. */
+/** Most entries one list takes. */
 const MAX_LIST = 100;
+const TOO_MANY = `At most ${MAX_LIST} in one call. Split the list into several calls.`;
+/** Longest name or text that an argument takes. The longest published name has 191 characters. */
+const MAX_TEXT = 200;
+const text = z.string().max(MAX_TEXT, `At most ${MAX_TEXT} characters.`);
 
 /** An argument as sent, with a blank string as undefined and other text put through `read`. */
 export function sentValue(value: unknown, read: (text: string) => unknown = (text) => text) {
@@ -38,16 +42,20 @@ function sentList(value: unknown, read: (text: string) => unknown = (text) => te
   return kept.length > 0 ? kept : undefined;
 }
 
-/** Reads a choice in any case, with or without spaces, hyphens and underscores. */
-function optionOf(options: readonly string[]): (text: string) => string {
+/** Reads a choice in any case, with or without spaces, hyphens and underscores. `spellings` are other words for an option. */
+function optionOf(
+  options: readonly string[],
+  spellings: Readonly<Record<string, string>> = {},
+): (text: string) => string {
   const fold = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, '');
-  const byFold = new Map(options.map((option) => [fold(option), option]));
+  const known = [...Object.entries(spellings), ...options.map((option) => [option, option])];
+  const byFold = new Map(known.map(([word = '', option = '']) => [fold(word), option]));
   return (text) => byFold.get(fold(text)) ?? text;
 }
 
 /** Optional text. */
 export function textInput(description: string) {
-  return z.preprocess((value) => sentValue(value), z.string().optional()).describe(description);
+  return z.preprocess((value) => sentValue(value), text.optional()).describe(description);
 }
 
 /** Optional number. */
@@ -64,14 +72,16 @@ export function flagInput(description: string) {
     .describe(description);
 }
 
-/** One of `options`, `fallback` when left out. */
+/** One of `options`, `fallback` when left out. `spellings` maps other words that callers use to the option they mean. */
 export function choiceInput<const T extends readonly [string, ...string[]]>(
   options: T,
   fallback: NoInfer<T[number]>,
   description: string,
+  spellings?: Readonly<Record<string, NoInfer<T[number]>>>,
 ) {
   const choice = z.enum(options).default(() => fallback);
-  return z.preprocess((value) => sentValue(value, optionOf(options)), choice).describe(description);
+  const read = optionOf(options, spellings);
+  return z.preprocess((value) => sentValue(value, read), choice).describe(description);
 }
 
 /** One of `options`, which has to be there. */
@@ -107,14 +117,17 @@ export function choicesInput<const T extends readonly [string, ...string[]]>(
 /** An optional list of names. An empty one counts as left out. */
 export function listInput(description: string) {
   return z
-    .preprocess((value) => sentList(value), z.array(z.string()).max(MAX_LIST).optional())
+    .preprocess((value) => sentList(value), z.array(text).max(MAX_LIST, TOO_MANY).optional())
     .describe(description);
 }
 
 /** A list of at least one name. */
 export function requiredListInput(description: string) {
+  const names = z.array(text, {
+    error: ({ input }) => (input === undefined ? 'At least one name is needed.' : undefined),
+  });
   return z
-    .preprocess((value) => sentList(value), z.array(z.string()).min(1).max(MAX_LIST))
+    .preprocess((value) => sentList(value), names.min(1).max(MAX_LIST, TOO_MANY))
     .describe(description);
 }
 
@@ -123,7 +136,7 @@ export function integersInput(description: string) {
   return z
     .preprocess(
       (value) => sentList(typeof value === 'number' ? [value] : value, spelledNumber),
-      z.array(z.number().int()).max(MAX_LIST).optional(),
+      z.array(z.number().int()).max(MAX_LIST, TOO_MANY).optional(),
     )
     .describe(description);
 }
@@ -146,7 +159,7 @@ export function areaInput(description: string) {
   return z
     .preprocess(
       (value) => (Array.isArray(value) && value.length === 1 ? value[0] : value),
-      z.string().trim().min(1),
+      text.trim().min(1),
     )
     .describe(description);
 }
@@ -206,6 +219,15 @@ export function resolutionInput(fallback: 'hour' | 'native' = 'hour') {
     ['native', 'hour', 'day', 'week', 'month'],
     fallback,
     'Row size. native is the published interval; the others are time-weighted means. Summaries always use published intervals.',
+    {
+      '1d': 'day',
+      '1h': 'hour',
+      '60min': 'hour',
+      daily: 'day',
+      hourly: 'hour',
+      monthly: 'month',
+      weekly: 'week',
+    },
   );
 }
 

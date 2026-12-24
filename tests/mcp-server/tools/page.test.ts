@@ -119,6 +119,7 @@ describe('the notice', () => {
     expect(pageNotice(pageOf(rows, 3, 1), 3)).toBe('offset 3 is past the end: there are 3 rows.');
     expect(pageNotice(pageOf([], 0, 1), 0)).toBeUndefined();
     expect(pageNotice(pageOf([], 1, 1), 1)).toBe('offset 1 is past the end: there are 0 rows.');
+    expect(pageNotice(pageOf(['a'], 1, 1), 1)).toBe('offset 1 is past the end: there is 1 row.');
   });
 });
 

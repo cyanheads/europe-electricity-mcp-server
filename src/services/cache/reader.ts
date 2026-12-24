@@ -112,22 +112,25 @@ export function readSeries<D extends SeriesDataset>(
 }
 
 /**
- * The newest interval with a value in each area, over every stored file and every series that matches. An area without one is
- * absent. Its `from` is what a coverage entry calls `newest`; its `to` is where a window that runs to the newest data ends.
+ * The newest interval with a value in each area, over every series in `files` that matches. An area without one is absent. Its
+ * `from` is what a coverage entry calls `newest`; its `to` is where a window that runs to the newest data ends. Pass the files
+ * the answer is made from, `filesRead()`: what others left in the cache would make it depend on chance.
  */
 export function newestInterval<D extends SeriesDataset>(
   db: DatabaseSync,
   q: Omit<SeriesQuery<D>, 'span'>,
+  files: readonly FileKey[],
 ): Map<Eic, Span> {
   return inReadTransaction(db, () => {
     const newest = new Map<Eic, Span>();
     const days = db.prepare('select day, v from day where series_id = ? order by day desc');
-    const files = rowsOf<{ id: number }>(
+    const periods = periodsOf(files, q.dataset);
+    const stored = rowsOf<{ id: number }>(
       db,
-      'select id from file where dataset = ? order by period desc',
-      [q.dataset],
+      `select id from file where dataset = ? and period in ${marks(periods)} order by period desc`,
+      [q.dataset, ...periods],
     );
-    for (const file of files) {
+    for (const file of stored) {
       const missing = q.areas?.filter((area) => !newest.has(area));
       if (missing?.length === 0) break;
       const inFile = new Map<Eic, Span>();
@@ -253,20 +256,29 @@ export function readStorageLevels(db: DatabaseSync, areas?: readonly Eic[]): Sto
   );
 }
 
-/** Forecast ranges of one horizon whose day or week overlaps the span, by start. */
+/** Forecast ranges of one horizon in `files` whose day or week overlaps the span, by start. */
 export function readLoadRanges(
   db: DatabaseSync,
   horizon: string,
   span: Span,
+  files: readonly FileKey[],
   areas?: readonly Eic[],
 ): LoadRange[] {
+  const periods = periodsOf(files, 'load_forecast_long');
   const rows = rowsOf<LoadRange>(
     db,
-    `select area, horizon, start, resolution, min_mw minMw, max_mw maxMw from load_range
-    where horizon = ? and start < ?${filter('area', areas)} order by start, area`,
-    [horizon, span.to, ...(areas ?? [])],
+    `select r.area, r.horizon, r.start, r.resolution, r.min_mw minMw, r.max_mw maxMw
+    from file f join load_range r on r.file_id = f.id
+    where f.dataset = 'load_forecast_long' and f.period in ${marks(periods)} and r.horizon = ?
+      and r.start < ?${filter('r.area', areas)}
+    order by r.start, r.area`,
+    [...periods, horizon, span.to, ...(areas ?? [])],
   );
   return rows.filter((row) => row.start + durationSeconds(row.resolution) > span.from);
+}
+
+function periodsOf(files: readonly FileKey[], dataset: DatasetId): string[] {
+  return files.flatMap((file) => (file.dataset === dataset ? file.period : []));
 }
 
 type DayRow = { day: number; v: Uint8Array };

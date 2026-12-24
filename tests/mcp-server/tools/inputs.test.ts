@@ -112,7 +112,52 @@ describe('a text', () => {
   });
 });
 
+describe('a name or text', () => {
+  it('has at most 200 characters, and the message says so', async () => {
+    const longest = 'n'.repeat(200);
+    const fields = {
+      area: areaInput('An area.'),
+      names: requiredListInput('Names.'),
+      some: listInput('Names.'),
+      text: textInput('A text.'),
+    };
+    for (const [name, field] of Object.entries(fields)) {
+      const ask = echo(z.object({ [name]: field }));
+      const { seen } = await ask({ [name]: longest });
+      expect([seen[name]].flat()).toEqual([longest]);
+      const { error } = await ask({ [name]: `${longest}n` });
+      expect(error.data.reason).toBe(REFUSED);
+      expect(error.message).toContain('At most 200 characters.');
+    }
+  });
+});
+
 describe('a choice', () => {
+  it.each([
+    ['hourly', 'hour'],
+    ['1h', 'hour'],
+    ['60 min', 'hour'],
+    ['Daily', 'day'],
+    ['1d', 'day'],
+    ['weekly', 'week'],
+    ['monthly', 'month'],
+    ['quarterly', REFUSED],
+    ['constructor', REFUSED],
+  ])('of row size sent as %s is read as %s', async (sent, read) => {
+    expect(await send(resolutionInput(), sent)).toBe(read);
+  });
+
+  it('reads other spellings where the field has them, and does not list them', async () => {
+    const field = choiceInput(['fuel', 'offshore_grid'], 'fuel', 'A choice.', {
+      offshore: 'offshore_grid',
+      'power plants': 'fuel',
+    });
+    expect(await send(field, 'Offshore')).toBe('offshore_grid');
+    expect(await send(field, 'power-plants')).toBe('fuel');
+    expect(await send(field, 'offshore_grid')).toBe('offshore_grid');
+    expect(JSON.stringify(z.toJSONSchema(field, { io: 'input' }))).not.toContain('power');
+  });
+
   const OPTIONS = ['fuel', 'offshore_grid'] as const;
 
   it.each<[unknown, unknown]>([
@@ -174,6 +219,22 @@ describe('a list', () => {
     expect(await send(listInput('Names.'), sent)).toEqual(read);
     expect(await send(areasInput('Omit for all.'), sent)).toEqual(read);
     expect(await send(requiredListInput('Names.'), sent)).toEqual(read ?? REFUSED);
+  });
+
+  it('without a name, or with too many, says what to do', async () => {
+    const messageOf = async (field: z.ZodType, value: unknown) =>
+      (await echo(z.object({ areas: field }))({ areas: value })).error.message;
+    for (const none of [[], [''], '', undefined]) {
+      expect(await messageOf(requiredListInput('Names.'), none)).toContain(
+        'At least one name is needed.',
+      );
+    }
+    const many = Array.from({ length: 101 }, (_, i) => `n${i}`);
+    for (const field of [requiredListInput('Names.'), listInput('Names.')]) {
+      expect(await messageOf(field, many)).toContain(
+        'At most 100 in one call. Split the list into several calls.',
+      );
+    }
   });
 
   it('holds at most 100 names', async () => {

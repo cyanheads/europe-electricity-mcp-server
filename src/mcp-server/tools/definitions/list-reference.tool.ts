@@ -254,6 +254,9 @@ function matching(entries: readonly Listed[], filter: string): Listed[] {
 function nothingFound(topic: Topic, filter: string): string {
   const near = topic === 'areas' ? resolveAreas([filter], { use: 'price' }).unresolved : [];
   const names = near.flatMap(({ closest }) => closest);
-  const hint = names.length > 0 ? ` The nearest names are ${names.join(', ')}.` : '';
+  const hint =
+    names.length > 0
+      ? ` The nearest ${names.length === 1 ? 'name is' : 'names are'} ${names.join(', ')}.`
+      : '';
   return `No entry of "${topic}" matches "${filter}".${hint} Repeat the call without filter to list them all.`;
 }

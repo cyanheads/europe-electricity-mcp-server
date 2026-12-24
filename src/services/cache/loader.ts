@@ -17,7 +17,6 @@ import { createFileLibrary, createPost, formatChanged } from '@/services/entsoe/
 import { createUpstreamFiles, type ExportedFile, keyOf } from '@/services/entsoe/export-log.js';
 import type { FileKey } from '@/services/types.js';
 
-const BUDGET_MS = 45_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const LOADS_AT_ONCE = 4;
 const DAY_SECONDS = 86_400;
@@ -48,12 +47,12 @@ export interface Loader {
   /** Aborts the loads that are running, and resolves when nothing of them is left. A call still waiting fails. */
   dispose(): Promise<void>;
   /**
-   * Resolves when every file is settled or `budgetMs` (45 seconds by default) has passed; loading goes on after that.
-   * Throws the cause when none of the files is usable. Tools call it through `withFiles()`.
+   * Resolves when every file is settled or `budgetMs` has passed; loading goes on after that. Throws the cause when none of
+   * the files is usable. Tools call it through `withFiles()`, which sets the budget of a call.
    */
   ensure(
     files: readonly FileKey[],
-    opts: { budgetMs?: number; signal: AbortSignal },
+    opts: { budgetMs: number; signal: AbortSignal },
   ): Promise<EnsureResult>;
 }
 
@@ -202,7 +201,7 @@ export function createLoader({
   }
 
   return {
-    async ensure(files, { budgetMs = BUDGET_MS, signal }) {
+    async ensure(files, { budgetMs, signal }) {
       const stop = AbortSignal.any([signal, life.signal]);
       stop.throwIfAborted();
       const wanted = [...new Map(files.map((file) => [keyOf(file), file])).values()];

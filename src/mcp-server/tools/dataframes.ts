@@ -6,7 +6,7 @@
 import { type CreateAppOptions, disabledTool, z } from '@cyanheads/mcp-ts-core';
 import { readSwitches } from '@/config/server-config.js';
 import { sentValue } from '@/mcp-server/tools/inputs.js';
-import { TABLE_NAME } from '@/services/canvas/canvas-bridge.js';
+import { TABLE_NAME } from '@/services/canvas/select.js';
 
 const tableName = z
   .string()

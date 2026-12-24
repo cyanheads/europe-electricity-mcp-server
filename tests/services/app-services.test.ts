@@ -66,6 +66,7 @@ describe('the services', () => {
     writeFileSync(file, '');
     const { loader } = create(join(file, 'cache'));
     const call = loader.ensure([{ dataset: 'load', period: '2026-12' }], {
+      budgetMs: 30_000,
       signal: new AbortController().signal,
     });
     await expect(call).rejects.toMatchObject({

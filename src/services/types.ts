@@ -62,7 +62,7 @@ export interface CoverageEntry {
   gaps: { span: Span; state: 'missing' | 'not_yet_published' }[];
   /** Newest published resolution. */
   intervalMinutes: number | null;
-  /** Start of the newest published interval, inside the window or not. */
+  /** Start of the newest interval with a value in the files the answer is made from, inside the window or not. */
   newest: number | null;
   outcome: Outcome;
   present: number;
@@ -224,8 +224,17 @@ export interface FuelTotal {
   units_without_installed: number;
 }
 
+/** Energy lost on one local date, each unit counted once (R17). */
+export interface DayLoss {
+  /** `2026-07-07` */
+  date: string;
+  unavailable_mwh: number;
+}
+
 /** What one unit lost to all its notices together, overlaps counted once (R17). */
 export interface UnitLoss {
+  /** Code of the area its newest notice is filed for. */
+  area: string;
   code: string;
   /** Latest end among the unit's notices. */
   expected_end: string;

@@ -250,11 +250,37 @@ describe('capacity by fuel', () => {
     expect(data.totals).toEqual([]);
   });
 
+  it('says in which years an area has other fuels, but none of those asked for', async () => {
+    const noteOf = async (args: Record<string, unknown>) => (await read(args)).data.notes;
+    const answer = await read({ areas: ['Norway'], years: [2024, 2025, 2026], fuels: ['gas'] });
+    expect(answer.data.rows).toEqual([{ area: 'NO', fuel: 'gas', year: 2026, mw: 640 }]);
+    expect(answer.data.outcome).toBe('complete');
+    expect(answer.data.notes).toEqual([
+      'No gas is published for 2024, though other fuels are: NO.',
+      'No gas is published for 2025, though other fuels are: NO.',
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+
+    expect(await noteOf({ areas: ['Norway', 'Spain'], years: [2025], fuels: ['coal'] })).toEqual([
+      'No lignite or hard_coal is published for 2025, though other fuels are: NO, ES.',
+    ]);
+    // A year without any fuel is another matter, and one of the fuels asked for is enough. A row without a figure is a row.
+    expect(await noteOf({ areas: ['Spain'], fuels: ['solar'] })).toEqual([
+      'Nothing is published for 2026: ES (newest: 2025).',
+    ]);
+    expect(await noteOf({ areas: ['Norway'], years: [2025], fuels: ['gas', 'solar'] })).toEqual([]);
+    expect(await noteOf({ areas: ['Norway'], fuels: ['solar'] })).toEqual([]);
+    expect(await noteOf({ areas: ['Norway'], years: [2024, 2025] })).toEqual([]);
+  });
+
   it('names what to change when nothing matches', async () => {
     const none = await read({ areas: ['Norway'], fuels: ['nuclear'] });
     expect(none.data).toMatchObject({ rows: [], total_rows: 0 });
-    expect(none.data.notice).toContain('no nuclear on record');
+    expect(none.data.notice).toBe('Leave out fuels to see what these areas have.');
     expect((await read({ areas: ['Norway'] })).data.rows).toHaveLength(4);
+    // Spain has nothing for the year, but Norway has other fuels.
+    const both = await read({ areas: ['Norway', 'Spain'], fuels: ['nuclear'] });
+    expect(both.data.notice).toBe('Leave out fuels to see what these areas have.');
     const early = await read({ areas: ['Norway'], years: [2012] });
     expect(early.data.notice).toContain('the data begins in 2014');
     // It is the year that is missing here, not the fuel.
@@ -305,7 +331,9 @@ describe('capacity by unit', () => {
       },
     ]);
     expect(data.totals).toEqual([{ area: 'NO2', mw: 1130, units: 3 }]);
-    expect(data.notes).toContainEqual(expect.stringMatching(/^1 of these units have a published/));
+    expect(data.notes).toContain(
+      "1 of these units has a published capacity that can't be true, most likely kW entered as MW. It is marked doubtful, comes last, and is left out of totals.",
+    );
     expect(tools.loaded).toEqual(['units all']);
     expect(missingFromText(answer)).toEqual([]);
   });
@@ -358,18 +386,18 @@ describe('capacity by unit', () => {
   it('names the filter that is in the way when nothing matches', async () => {
     const closed = await read({ by: 'unit', unit: 'Altwerk' });
     expect(closed.data).toMatchObject({ rows: [], totals: [], outcome: 'complete' });
-    expect(closed.data.notice).toContain('There are 1 with status "any".');
+    expect(closed.data.notice).toContain('There is 1 with status "any".');
     expect(codesOf(await read({ by: 'unit', unit: 'Altwerk', status: 'any' }))).toEqual([
       'U-CLOSED',
     ]);
     const elsewhere = await read({ by: 'unit', unit: 'Tonstad', areas: ['France'] });
-    expect(elsewhere.data.notice).toContain('There are 1 without areas.');
+    expect(elsewhere.data.notice).toContain('There is 1 without areas.');
     const later = await read({ by: 'unit', unit: 'Tonstad', years: [2019] });
     expect(later.data.notice).toContain('1 at another time (pass years)');
     const unknown = await read({ by: 'unit', unit: 'Zzyzx' });
     expect(unknown.data.notice).toContain('try one word of the name');
     const misspelt = await read({ by: 'unit', unit: 'Syra Kvina' });
-    expect(misspelt.data.notice).toContain('The closest plant names are Sira | Kvina.');
+    expect(misspelt.data.notice).toContain('The closest plant name is Sira | Kvina.');
   });
 
   it('is there for a country without totals by fuel, and the other way round', async () => {
@@ -482,7 +510,7 @@ describe('a registry', () => {
   it('with doubtful capacities counts the units that have one, not their records', async () => {
     const { notes, rows } = await units({ unit: 'Kilo', years: [2015, 2016] });
     expect(rows).toHaveLength(2);
-    expect(notes).toEqual([expect.stringMatching(/^1 of these units have a published/)]);
+    expect(notes).toEqual([expect.stringMatching(/^1 of these units has a published/)]);
   });
 
   it('without a match says nothing about totals or names that were not asked for', async () => {

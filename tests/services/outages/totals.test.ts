@@ -81,6 +81,7 @@ describe('outageTotals', () => {
     // 300 MW until 02:00, then 400 MW until 06:00. One by one they would add up to 2,800.
     expect(units).toEqual([
       {
+        area: 'FR',
         code: 'UNIT-A',
         expected_end: '2026-07-07T08:00:00+02:00',
         fuel: 'gas',
@@ -175,6 +176,7 @@ describe('outageTotals', () => {
       notice('a', [[0, 1, 0]]),
     ]);
     expect(units[1]).toEqual({
+      area: 'FR',
       code: 'UNIT-X',
       expected_end: '2026-07-07T06:00:00+02:00',
       fuel: 'unknown',
@@ -243,6 +245,106 @@ describe('outageTotals', () => {
     ]);
   });
 
+  it('gives the code of the area of the newest notice', () => {
+    const { units } = totals([
+      notice('old', [[0, 9, 0]], { published: 1 }),
+      notice('new', [[0, 9, 0]], { area: '10YDE-ENBW-----N', published: 2 }),
+      notice('b', [[0, 1, 0]], { area: '10Y-NOT-LISTED-X', assetCodes: 'UNIT-B' }),
+    ]);
+    expect(units.map(({ area }) => area)).toEqual(['DE_TransnetBW', '10Y-NOT-LISTED-X']);
+  });
+
+  describe('day by day', () => {
+    const at = (time: string) => sec(`${time}Z`);
+    const out = (from: string, to: string, mw: number, own: Partial<StoredNotice> = {}) =>
+      noticeOf({ instance: from, segments: [[at(from), at(to), mw]], ...own });
+    const daysOf = (...args: Parameters<typeof totals>) =>
+      totals(...args).byDay.map(({ date, unavailable_mwh }) => [date, unavailable_mwh]);
+
+    it('counts notices that overlap across midnight once, on a day of 25 hours too', () => {
+      const own = [
+        // From noon on the 24th to 06:00 on the 25th in Paris, 300 MW.
+        out('2026-10-24T10:00', '2026-10-25T05:00', 200, { published: 1 }),
+        // From 22:00 on the 24th to midnight at the end of the 26th, 400 MW.
+        out('2026-10-24T20:00', '2026-10-26T23:00', 100, { published: 2 }),
+      ];
+      const window = { from: at('2026-10-23T22:00'), to: at('2026-10-26T23:00') };
+      expect(daysOf(own, window)).toEqual([
+        // 10 hours of 300 MW and 2 of 400. One by one the notices would come to 4,400.
+        ['2026-10-24', 3800],
+        ['2026-10-25', 10_000],
+        ['2026-10-26', 9600],
+      ]);
+      expect(totals(own, window).byFuel).toMatchObject([{ unavailable_mwh: 23_400 }]);
+    });
+
+    it('gives a day of 23 hours no more than those', () => {
+      const own = [out('2026-03-01T00:00', '2026-04-10T00:00', 0)];
+      const window = { from: at('2026-03-27T23:00'), to: at('2026-03-30T22:00') };
+      expect(daysOf(own, window)).toEqual([
+        ['2026-03-28', 12_000],
+        ['2026-03-29', 11_500],
+        ['2026-03-30', 12_000],
+      ]);
+    });
+
+    it('has every day of the window in order, with 0 where nothing was lost', () => {
+      const own = [
+        out('2026-07-09T06:00', '2026-07-09T08:00', 0),
+        // Until midnight in Paris, so nothing of it is on the 7th.
+        out('2026-07-06T20:00', '2026-07-06T22:00', 200, { assetCodes: 'UNIT-B' }),
+        // As much is left as the unit has.
+        out('2026-07-07T10:00', '2026-07-07T12:00', 300, { assetCodes: 'UNIT-B' }),
+      ];
+      const window = { from: at('2026-07-05T22:00'), to: at('2026-07-10T22:00') };
+      expect(daysOf(own, window)).toEqual([
+        ['2026-07-06', 200],
+        ['2026-07-07', 0],
+        ['2026-07-08', 0],
+        ['2026-07-09', 1000],
+        ['2026-07-10', 0],
+      ]);
+    });
+
+    it('has the part of a day that a window begins or ends in', () => {
+      const own = [out('2026-07-01T00:00', '2026-07-31T00:00', 0)];
+      const window = { from: at('2026-07-06T20:00'), to: at('2026-07-07T23:30') };
+      expect(daysOf(own, window)).toEqual([
+        ['2026-07-06', 1000],
+        ['2026-07-07', 12_000],
+        ['2026-07-08', 750],
+      ]);
+    });
+
+    it('puts a loss on the date it has in the clock of its own area', () => {
+      const FI = '10YFI-1--------U';
+      const during = ['2026-07-07T21:30', '2026-07-07T22:30', 0] as const;
+      const own = [out(...during), out(...during, { area: FI, assetCodes: 'UNIT-B' })];
+      // The 7th and 8th, which begin an hour earlier in Finland.
+      const windowOf = ({ area }: StoredNotice) =>
+        area === FI
+          ? { from: at('2026-07-06T21:00'), to: at('2026-07-08T21:00') }
+          : { from: at('2026-07-06T22:00'), to: at('2026-07-08T22:00') };
+      // Half an hour before and half an hour after midnight in Paris. In Helsinki it is past midnight already.
+      const days = [
+        ['2026-07-07', 250],
+        ['2026-07-08', 550],
+      ];
+      expect(daysOf(own, windowOf)).toEqual(days);
+      // One window for both, which begins on the 8th in Finland, the first to be read, and on the 7th in France.
+      const shared = { from: at('2026-07-07T21:30'), to: at('2026-07-08T10:00') };
+      expect(daysOf(own.toReversed(), shared)).toEqual(days);
+    });
+
+    it('is empty for a moment, and where no loss is known', () => {
+      const own = [notice('a', [[0, 24, 0]])];
+      expect(daysOf(own)).toHaveLength(2);
+      expect(daysOf(own, { from: h(2), to: h(2) })).toEqual([]);
+      expect(daysOf([notice('a', [[0, 24, null]])])).toEqual([]);
+      expect(daysOf([notice('x', [[0, 24, 0]], { assetCodes: 'UNIT-X' })])).toEqual([]);
+    });
+  });
+
   describe('with a notice on the whole plant', () => {
     const PLANT = { plantCode: 'PLANT', plantMw: 800, plantName: 'Plant' };
     const registry = [
@@ -255,7 +357,7 @@ describe('outageTotals', () => {
       notice('b', parts, { assetCodes: 'UNIT-B', assetNames: 'Unit B' });
 
     it('counts the larger of the plant and the sum of its units at each moment', () => {
-      const { byFuel, units } = totals(
+      const { byDay, byFuel, units } = totals(
         [onPlant([[0, 4, 500]]), notice('a', [[2, 6, 0]]), onB([[5, 8, 200]])],
         DAY,
         registry,
@@ -272,6 +374,11 @@ describe('outageTotals', () => {
         }),
       ]);
       expect(byFuel[0]).toMatchObject({ installed_mw: 800, units: 1, units_at_zero: 0 });
+      // The window is a day in UTC and ends two hours into the 8th in Paris.
+      expect(byDay).toEqual([
+        { date: '2026-07-07', unavailable_mwh: 2900 },
+        { date: '2026-07-08', unavailable_mwh: 0 },
+      ]);
     });
 
     it('is at zero when its units together lose all of it', () => {
@@ -376,8 +483,12 @@ describe('French nuclear outages in July 2026 (T17)', () => {
   it('counts overlapping environmental notices once over the month', () => {
     const july = { from: sec('2026-07-01T00:00Z'), to: sec('2026-08-01T00:00Z') };
     const own = notices.filter(textFilter('environ'));
-    const { byFuel, units: losses } = outageTotals(own, units, july);
+    const { byDay, byFuel, units: losses } = outageTotals(own, units, july);
     expect(byFuel[0]?.unavailable_mwh).toBe(2_790_112.6);
+    // July in UTC reaches two hours into the first of August in Paris.
+    expect(byDay).toHaveLength(32);
+    const inAll = byDay.reduce((sum, { unavailable_mwh }) => sum + unavailable_mwh, 0);
+    expect(inAll).toBeCloseTo(2_790_112.6, 0);
     expect(losses).toHaveLength(13);
     expect(losses[0]).toMatchObject({ unavailable_mwh: 759_375, unit: 'CHOOZ 2' });
     const oneByOne = own.reduce(

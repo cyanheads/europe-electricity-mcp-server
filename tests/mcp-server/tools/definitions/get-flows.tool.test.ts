@@ -105,6 +105,15 @@ describe('France and Great Britain in July 2026, as published', () => {
     ]);
   });
 
+  it('are not sent to another basis for a time before the first file', async () => {
+    const early = { area: 'France', from: '2013-05-01', to: '2013-05-02' };
+    const { data } = await tools.call(getFlows, early);
+    expect(data.outcome).toBe('not_reported');
+    expect(data.notes).toEqual([
+      'Physical flows across borders: the published data begins in 2014-04.',
+    ]);
+  });
+
   it('add up by day over all borders', async () => {
     const { data } = await tools.call(getFlows, {
       area: 'France',
@@ -344,6 +353,26 @@ describe('the borders of a country', () => {
     expect(missingFromText(answer)).toEqual([]);
   });
 
+  it('are not called incomplete for hours that none of them has published yet', async () => {
+    const notesOn = async (day: string) =>
+      (await tools.call(getFlows, { area: 'FR', from: day, to: day, limit: 0 })).data.notes;
+    expect(await notesOn('tomorrow')).toEqual([
+      'Nothing is published for this window yet. When to expect it: About 3 hours after the interval ends.',
+    ]);
+    // Until five o'clock today, Belgium until three.
+    expect(await notesOn('today')).toEqual([
+      'Figures over all borders leave out 2 of 24 intervals, in which a border has no net flow. Intervals without one: BE (2).',
+    ]);
+    const early = { from: '2026-12-24T02:00', to: '2026-12-24T04:00', limit: 0 };
+    expect((await tools.call(getFlows, { area: 'FR', ...early })).data.notes).toEqual([
+      'Figures over all borders leave out 1 of 2 intervals, in which a border has no net flow. Intervals without one: BE (1).',
+    ]);
+    // A day on which all of them should have values and none has.
+    expect(await notesOn('2026-12-10')).toEqual([
+      'Figures over all borders leave out 24 of 24 intervals, in which a border has no net flow. Intervals without one: BE (24), DE (24), ES (24).',
+    ]);
+  });
+
   it('count a new link in the total from the day it opened', async () => {
     const { data } = await tools.call(getFlows, {
       area: 'PL',
@@ -353,9 +382,10 @@ describe('the borders of a country', () => {
     });
     // 48 hours at 100, and 23 at 40.
     expect(data.net_position).toMatchObject({ net_mwh: 5720 });
-    expect(data.notes).toContain(
+    // The hours before it opened aren't left out.
+    expect(data.notes).toEqual([
       'Figures over all borders include these only from their first day with values: LT from 2026-12-10T01:00:00+01:00.',
-    );
+    ]);
   });
 
   it.each([

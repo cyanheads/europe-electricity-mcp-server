@@ -17,6 +17,8 @@ export interface Page<R> {
 
 /** The rows of one area and fuel, counterpart or unit, in time order. `row(i)` is called only for rows that are returned. */
 export interface RowSource<R> {
+  /** Epoch seconds at which each row ends, for rows that aren't intervals of a series. A staged table has them as `end_utc`. */
+  end?: Float64Array;
   /** Whether interval `i` has anything to report. */
   has(i: number): boolean;
   row(i: number): R;
@@ -101,7 +103,7 @@ export function pageNotice(
     return `Rows ${offset + 1} to ${offset + rows.length} of ${total_rows}. For the next page pass offset ${next_offset}${bounds}, and keep the other arguments.`;
   }
   if (offset > 0 && offset >= total_rows) {
-    return `offset ${offset} is past the end: there are ${total_rows} rows.`;
+    return `offset ${offset} is past the end: there ${total_rows === 1 ? 'is 1 row' : `are ${total_rows} rows`}.`;
   }
   return;
 }

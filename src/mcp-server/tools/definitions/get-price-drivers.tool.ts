@@ -33,7 +33,7 @@ import {
 } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { newestInterval, readSeries, type SeriesQuery } from '@/services/cache/reader.js';
-import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import {
   type Baseline,
   baselineOf,
@@ -320,8 +320,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
       reason: 'several_zones',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The country has more than one price zone.',
-      recovery:
-        'Call again with one of the zone codes listed in the message, for example NO2 for southern Norway.',
+      recovery: 'Call again with one of the zone codes listed in the message.',
     },
     {
       reason: 'invalid_window',
@@ -361,7 +360,11 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
       filesFor(input.include, day, baseline),
       async (ensured, read) => ({
         ensured,
-        ...(await readZone(ctx, read, area, baseline.span, input.include)),
+        ...(await readZone(ctx, read, area, {
+          before: baseline.span,
+          files: filesRead([...call.searched, ensured]),
+          include: input.include,
+        })),
         nearby: read((db) =>
           readSeries(db, {
             ...MAIN_AUCTION,
@@ -370,12 +373,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
           }),
         ),
         outages: input.include.includes('outages')
-          ? await readOutages(
-              ctx,
-              read,
-              area,
-              ensured.ready.map(({ file }) => file),
-            )
+          ? await readOutages(ctx, read, area, filesRead([ensured]))
           : undefined,
       }),
     );
@@ -436,7 +434,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
         area: record,
         dataset: source,
         column: SOURCES[source].query.columns[0],
-        files: ensured.ready.map(({ file }) => file),
+        files: filesRead([...call.searched, ensured]),
         newest: own.newest,
         now: getServices().now(),
         pending: pending.some(
@@ -568,7 +566,7 @@ function filesFor(include: Include, day: Span, { span }: Baseline): FileKey[] {
   return files;
 }
 
-/** One dataset of the zone over the 29 days, and the start of its newest published interval. */
+/** One dataset of the zone over the 29 days, and the start of its newest interval with a value in the files read. */
 interface StoredSource {
   newest: number | null;
   series: StoredSeries[];
@@ -582,8 +580,7 @@ async function readZone(
   ctx: Context,
   read: ReadSlice,
   { record, span: day }: AreaWindow,
-  before: Span,
-  include: Include,
+  { before, files, include }: { before: Span; files: readonly FileKey[]; include: Include },
 ) {
   const areas = [record.eic];
   const ofForecasts = monthsAround({ from: before.from, to: day.to });
@@ -596,7 +593,7 @@ async function readZone(
         source,
         {
           series: readSeries(db, { ...query, areas, span: isActual ? ofActuals : ofForecasts }),
-          newest: newestInterval(db, { ...query, areas }).get(record.eic)?.from ?? null,
+          newest: newestInterval(db, { ...query, areas }, files).get(record.eic)?.from ?? null,
         },
       ];
     }),
@@ -680,14 +677,19 @@ function neighbourRow(neighbour: NeighbourPrices, own: Timeline): z.infer<typeof
 
 /** What the zone lacks on the day, by the reason, and what that takes out of the answer. `day` holds its price intervals. */
 function missingNotes(
-  { code }: AreaRecord,
+  { code, reports }: AreaRecord,
   entries: readonly CoverageEntry[],
   series: DriverSeries,
   day: Timeline,
 ): string[] {
+  // The envelope has a note on a dataset the zone never publishes.
   const without = (outcome: CoverageEntry['outcome']) =>
     entries
-      .filter((entry) => entry.outcome === outcome)
+      .filter(
+        (entry) =>
+          entry.outcome === outcome &&
+          (outcome !== 'not_reported' || reports.includes(entry.dataset)),
+      )
       .map(({ dataset }) => SOURCES[dataset as Source].name);
 
   // A dataset with nothing at all is named by its outcome, which leaves the gaps inside the others.

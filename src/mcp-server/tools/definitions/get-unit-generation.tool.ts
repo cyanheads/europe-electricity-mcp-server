@@ -36,7 +36,12 @@ import { isUnsettled, windowBounds } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { newestPublished, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import {
+  filesRead,
+  newestPublished,
+  type ReadSlice,
+  withFiles,
+} from '@/services/cache/serve-call.js';
 import { roundPower, roundShare } from '@/services/rounding.js';
 import { aggregate, onGrid } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
@@ -126,6 +131,12 @@ const summarySchema = z
   .describe('One unit.');
 type Summary = z.infer<typeof summarySchema>;
 
+const { area: _area, ...coverageFields } = seriesEnvelopeFields.coverage.element.shape;
+/** Coverage by unit: the code of a unit isn't one to pass as an area. */
+const coverageSchema = z
+  .object({ unit: z.string().describe('Code of the unit.'), ...coverageFields })
+  .describe('One unit.');
+
 export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
   title: 'eurogrid_get_unit_generation',
   description:
@@ -148,6 +159,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
   inputAliases: { ...WINDOW_ALIASES, plant: 'units', plants: 'units', unit: 'units' },
   output: z.object({
     ...seriesEnvelopeFields,
+    coverage: z.array(coverageSchema).describe('How complete each unit is.'),
     summary: z
       .array(summarySchema)
       .describe('Figures over published intervals, one entry per unit with a value.'),
@@ -242,7 +254,10 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     const { ensured, found } = await withFiles(ctx, files, async (ensured, read) => ({
       ensured,
       found: await eachSlice(named, ctx.signal, (unit) =>
-        readUnit(read, unit, windows.get(unit.area.timeZone) ?? span, getServices().units()),
+        readUnit(read, unit, windows.get(unit.area.timeZone) ?? span, {
+          files: filesRead([...searched, ensured]),
+          index: getServices().units(),
+        }),
       ),
     }));
 
@@ -301,6 +316,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     );
     return {
       ...envelope,
+      coverage: envelope.coverage.map(({ area: unit, ...entry }) => ({ unit, ...entry })),
       summary: units.flatMap((unit) => summaryOf(unit) ?? []),
       ambiguous: ambiguous.map(({ candidates, input: name }) => ({ input: name, candidates })),
       ...page,
@@ -393,7 +409,7 @@ function isOverdue(last: Span, now: number): boolean {
 interface UnitOutput extends NamedUnit {
   /** As published, NaN where blank. */
   drawn: Timeline;
-  /** Start of the newest interval with a value of either kind. */
+  /** Start of the newest interval with a value of either kind in the files read. */
   newest: number | null;
   output: Timeline;
   /**
@@ -405,12 +421,17 @@ interface UnitOutput extends NamedUnit {
   registered: UnitRecord[];
 }
 
-function readUnit(read: ReadSlice, unit: NamedUnit, span: Span, index: UnitIndex): UnitOutput {
+function readUnit(
+  read: ReadSlice,
+  unit: NamedUnit,
+  span: Span,
+  { files, index }: { files: readonly FileKey[]; index: UnitIndex },
+): UnitOutput {
   const query = { ...SERIES, items: [unit.code] };
   const { newest, series } = read((db) => ({
     // A unit can be filed under its zone and its control area, or change areas (R11), so it is read by code alone.
     series: readSeries(db, { ...query, span }),
-    newest: Math.max(...[...newestInterval(db, query).values()].map(({ from }) => from)),
+    newest: Math.max(...[...newestInterval(db, query, files).values()].map(({ from }) => from)),
   }));
   const grid = toTimeline(series, span);
   const valuesOf = (column: string) => {

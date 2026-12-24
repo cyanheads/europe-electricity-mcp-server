@@ -26,8 +26,9 @@ export const dataframeQuery = withCanvas(
         .string()
         .trim()
         .min(1)
+        .max(20_000, 'At most 20,000 characters.')
         .describe(
-          'The SELECT. start_utc is a TIMESTAMP in UTC; start_local is text with the offset, so left(start_local, 10) is the local date. A value that was not published is NULL. Rows are intervals, except in an outage table, where each is a notice. Join interval tables of the same resolution on start_utc and the key columns both have (area, counterpart or code, and fuel or auction): eurogrid_dataframe_describe lists them.',
+          'The SELECT. start_utc and, in an outage table, end_utc are TIMESTAMPs in UTC; start_local is text with the offset, so left(start_local, 10) is the local date. A value that was not published is NULL. Rows are intervals, except in an outage table, where each is a notice. Join interval tables of the same resolution on start_utc and the key columns both have (area, counterpart or code, and fuel or auction): eurogrid_dataframe_describe lists them.',
         ),
       register_as: tableInput(
         'Keep the result as a new table under this name, of the form df_XXXXX_XXXXX with letters or digits for X.',
@@ -129,7 +130,7 @@ export const dataframeQuery = withCanvas(
         reason: 'query_timeout',
         code: JsonRpcErrorCode.Timeout,
         thrownBy: 'service',
-        when: 'The query ran for longer than 30 seconds.',
+        when: 'The query took longer than 30 seconds, including the wait while two others ran.',
         recovery:
           'Filter or aggregate before joining, join on start_utc and every key column the two tables share, then run it again.',
       },
@@ -137,8 +138,9 @@ export const dataframeQuery = withCanvas(
         reason: 'result_too_large',
         code: JsonRpcErrorCode.ValidationError,
         thrownBy: 'service',
-        when: 'The result for register_as has more rows than one table holds.',
-        recovery: 'Filter or aggregate in the SQL so that the result has at most 2,000,000 rows.',
+        when: 'The rows to return are over 50 MB, the result for register_as is more than one table holds, or the query needs too much memory.',
+        recovery:
+          'Return fewer rows or columns, aggregate, or shorten lists and texts. With register_as a table takes at most 2,000,000 rows, 1,000 columns and 1 GB, and a smaller limit returns fewer of its rows.',
       },
     ],
 

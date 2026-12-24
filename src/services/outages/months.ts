@@ -68,10 +68,9 @@ export function outcomeOf(
   absent: readonly FileKey[],
   now: number,
 ): Outcome {
-  if (files.every(({ dataset, period }) => period < DATASETS[dataset].firstPeriod)) {
-    return 'not_reported';
-  }
-  const missing = absent.filter((file) => isMissing(file, now)).length;
-  if (missing === 0) return 'complete';
-  return absent.length === files.length ? 'missing_upstream' : 'partial';
+  const early = files.filter(({ dataset, period }) => period < DATASETS[dataset].firstPeriod);
+  if (early.length === files.length) return 'not_reported';
+  const missing = absent.filter((file) => isMissing(file, now));
+  if (early.length + missing.length === 0) return 'complete';
+  return missing.length > 0 && absent.length === files.length ? 'missing_upstream' : 'partial';
 }
