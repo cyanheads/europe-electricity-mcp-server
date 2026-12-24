@@ -60,7 +60,7 @@ import {
   intervalsIn,
   valuesOn,
 } from '@/services/series/price-series.js';
-import { wholeMonths } from '@/services/series/side-by-side.js';
+import { monthsAround } from '@/services/series/side-by-side.js';
 import { checkRequestSize, eachSlice } from '@/services/series/slices.js';
 import { statsOf } from '@/services/series/stats.js';
 import { toTimeline } from '@/services/series/timeline.js';
@@ -358,8 +358,7 @@ function readArea(
   const priceAreas = [record.eic];
   const volumeAreas = sources.map(({ eic }) => eic);
   // Whole months, so that a day without a value still has the interval length of the days around it.
-  const months = wholeMonths(span);
-  const whole = { from: months[0]?.from ?? span.from, to: months.at(-1)?.to ?? span.to };
+  const whole = monthsAround(span);
   const stored = read((db) => ({
     prices: readSeries(db, {
       dataset: 'imbalance_prices',

@@ -3,10 +3,12 @@
  * @module tests/services/cache/collect-series.test
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SERIES_COLUMNS, type SeriesDataset } from '@/services/cache/cache-db.js';
+import { openCache, SERIES_COLUMNS, type SeriesDataset } from '@/services/cache/cache-db.js';
 import { readSeries } from '@/services/cache/reader.js';
-import { loadRows } from '../../helpers/load-text.js';
+import { loadRows, loadText } from '../../helpers/load-text.js';
 import type { PublishedRow } from '../../helpers/published-files.js';
 import { plain, utc } from '../../helpers/stored-values.js';
 import { useTempDir } from '../../helpers/temp-dir.js';
@@ -110,6 +112,12 @@ describe('what each file holds', () => {
       { day_ahead: -61, total: 62 },
     ],
     [
+      'offered_capacity',
+      { ...BORDER, ContractType: 'Day-ahead', 'Capacity[MW]': 1450 },
+      { area: 'AREA-OUT', partner: 'AREA-IN' },
+      { offered: 1450 },
+    ],
+    [
       'imbalance_prices',
       {
         ...AREA,
@@ -186,6 +194,88 @@ describe('what each file holds', () => {
     ]);
     expect(series).toMatchObject([{ item: 'Fusion', values: { [NOON]: 5 } }]);
   });
+});
+
+describe('offered day-ahead transfer capacity', () => {
+  it('skips non-Day-ahead rows before parsing timestamps or areas, and keeps zero offers', async () => {
+    const { badRows, series } = await load('offered_capacity', [
+      // Intraday row with unparseable timestamp and blank areas: proves filtering happens before parsing.
+      {
+        'DateTime(UTC)': 'not-a-timestamp',
+        ResolutionCode: 'INVALID',
+        ContractType: 'Intraday',
+        Sequence: '1',
+        OutAreaCode: '',
+        InAreaCode: '',
+        'Capacity[MW]': 'not-a-number',
+        'UpdateTime(UTC)': 'bad-time',
+      },
+      row('2026-07-07 10:00', { ...BORDER, ContractType: '', 'Capacity[MW]': 999 }),
+      row('2026-07-07 11:00', { ...BORDER, ContractType: ' Day-ahead ', 'Capacity[MW]': 0 }),
+      row('2026-07-07 12:00', { ...BORDER, ContractType: 'Day-ahead', 'Capacity[MW]': '' }),
+      row('2026-07-07 13:00', { ...BORDER, ContractType: 'Day-ahead', 'Capacity[MW]': 1800 }),
+    ]);
+    expect(badRows).toBe(0);
+    expect(series).toEqual([
+      {
+        area: 'AREA-OUT',
+        partner: 'AREA-IN',
+        column: 'offered',
+        minutes: 60,
+        values: { '2026-07-07 11:00': 0, '2026-07-07 13:00': 1800 },
+      },
+    ]);
+  });
+
+  it.each(['LF', 'CRLF'] as const)(
+    'reads the captured ENTSO-E sample fixture (%s) and drops Intraday rows',
+    async (eol) => {
+      const raw = readFileSync(
+        new URL('../../fixtures/upstream/offered-capacity-2026-12.tsv', import.meta.url),
+        'utf8',
+      );
+      const text = eol === 'CRLF' ? raw.replaceAll('\n', '\r\n') : raw;
+      const reply = await loadText(dir(), { dataset: 'offered_capacity', period: '2026-12' }, text);
+      expect(reply).toMatchObject({ kind: 'loaded', badRows: 0, duplicates: 0 });
+      const db = openCache(join(dir(), 'cache.db'), { reader: true });
+      try {
+        const series = readSeries(db, {
+          dataset: 'offered_capacity',
+          columns: ['offered'],
+          span: { from: utc('2026-12-01'), to: utc('2026-12-02') },
+        }).map(plain);
+        // 9 Day-ahead directed pairs; the 2 Intraday pairs (AT->CZ, GR->IT-SOUTH) are skipped.
+        expect(series).toHaveLength(9);
+        expect(
+          series.find((s) => s.area === '10YAT-APG------L' && s.partner === '10YCZ-CEPS-----N'),
+        ).toBeUndefined();
+        expect(
+          series.find((s) => s.area === '10YGR-HTSO-----Y' && s.partner === '10Y1001A1001A788'),
+        ).toBeUndefined();
+        expect(
+          series.find((s) => s.area === '10YES-REE------0' && s.partner === '10YFR-RTE------C'),
+        ).toMatchObject({
+          minutes: 15,
+          values: expect.objectContaining({
+            '2026-12-01 00:00': 1450,
+            '2026-12-01 17:00': 0,
+          }),
+        });
+        expect(
+          series.find((s) => s.area === '10YGR-HTSO-----Y' && s.partner === '10YCA-BULGARIA-R'),
+        ).toMatchObject({
+          minutes: 60,
+          values: {
+            '2026-12-01 00:00': 1415,
+            '2026-12-01 01:00': 1467,
+            '2026-12-01 02:00': 1477,
+          },
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
 });
 
 describe('intervals', () => {
@@ -454,6 +544,14 @@ describe('a unit filed under its price zone and its control area', () => {
       unit('ZONE', ELEVEN, 2, { GenerationUnitName: 'After' }),
     ]);
     expect(series).toMatchObject([{ label: 'After', values: { [TEN]: 1, [ELEVEN]: 2 } }]);
+  });
+
+  it('keeps its name when a later row leaves it blank', async () => {
+    const { series } = await load('unit_generation', [
+      unit('ZONE', TEN, 1, { GenerationUnitName: 'Before' }),
+      unit('ZONE', ELEVEN, 2, { GenerationUnitName: '' }),
+    ]);
+    expect(series).toMatchObject([{ label: 'Before', values: { [TEN]: 1, [ELEVEN]: 2 } }]);
   });
 });
 

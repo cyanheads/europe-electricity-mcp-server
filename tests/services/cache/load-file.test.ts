@@ -95,6 +95,7 @@ describe('columns', () => {
       ...[...SERIES, 'AreaCode', 'DayAheadCapacity[MW]', 'TotalCapacity[MW]'],
       ...['DayAheadSchedulesDirection', 'TotalSchedulesDirection'],
     ],
+    offered_capacity: [...SERIES, 'ContractType', 'OutAreaCode', 'InAreaCode', 'Capacity[MW]'],
     generation_outages: [
       ...[...NOTICE, ...ASSET, 'Type', 'AreaCode', 'AreaTypeCode', 'ProductionType'],
       'AvailableCapacity[MW]',

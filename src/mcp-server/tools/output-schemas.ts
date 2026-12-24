@@ -185,7 +185,11 @@ export const stagedFields = {
     .object({
       table: z.string().describe('Table name for SQL.'),
       row_count: z.number().int().describe('Rows in the table.'),
-      expires_at: z.string().describe('When the table is dropped; each use renews it.'),
+      expires_at: z
+        .string()
+        .describe(
+          'When the table is dropped. Each use puts that off, but all staged tables go together some days after the first was made, 7 by default.',
+        ),
       next: z.string().describe('Tools that read it.'),
     })
     .optional()
@@ -225,7 +229,7 @@ export const unitLossSchema = z
     notices: z
       .number()
       .int()
-      .describe('Number of its notices, each one that overlaps another too.'),
+      .describe('Number of its notices. Those that overlap count separately.'),
     installed_mw: z.number().optional().describe('Registered capacity.'),
     unavailable_mw: z.number().optional().describe('Capacity out at the lowest point.'),
     unavailable_mwh: z.number().optional().describe('Energy lost inside the window.'),

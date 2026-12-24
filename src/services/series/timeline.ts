@@ -25,6 +25,7 @@ export function toTimeline(series: readonly StoredSeries[], span: Span): Timelin
 
   const start: number[] = [];
   const minutes: number[] = [];
+  const publishedMinutes: number[] = [];
   const value: number[] = [];
   const add = (from: number, to: number, published: number) => {
     const cutFrom = Math.max(from, span.from);
@@ -32,6 +33,7 @@ export function toTimeline(series: readonly StoredSeries[], span: Span): Timelin
     if (cutFrom >= cutTo) return;
     start.push(cutFrom);
     minutes.push((cutTo - cutFrom) / 60);
+    publishedMinutes.push((to - from) / 60);
     value.push(published);
   };
 
@@ -51,6 +53,7 @@ export function toTimeline(series: readonly StoredSeries[], span: Span): Timelin
   return {
     start: Float64Array.from(start),
     minutes: Uint16Array.from(minutes),
+    publishedMinutes: Uint16Array.from(publishedMinutes),
     value: Float64Array.from(value),
   };
 }

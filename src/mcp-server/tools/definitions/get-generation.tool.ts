@@ -18,11 +18,11 @@ import {
 } from '@/mcp-server/tools/errors.js';
 import {
   AREAS_ALIASES,
+  areasInput,
   choiceInput,
   fuelRank,
   listInput,
   offsetInput,
-  requiredAreasInput,
   resolutionInput,
   resolveFuelInput,
   stageInput,
@@ -46,7 +46,7 @@ import type { SeriesColumn } from '@/services/cache/cache-db.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
 import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower, roundShare } from '@/services/rounding.js';
-import { aggregate } from '@/services/series/aggregate.js';
+import { aggregate, energyOfBuckets, isLongerThanHour } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
 import { overlapNotes, regrid, wholeMonths } from '@/services/series/side-by-side.js';
 import { checkRequestSize, eachSlice } from '@/services/series/slices.js';
@@ -73,6 +73,8 @@ type Column = SeriesColumn<'generation' | 'wind_solar_forecast'>;
 
 /** Fuels whose consumption is energy put into store. For any other it is what the plants themselves use. */
 const STORAGE: readonly string[] = ['energy_storage', 'pumped_storage', 'reservoir_hydro'];
+/** Stores that often file nothing while they neither feed in nor charge, so a blank doesn't mean that they are late. */
+const BLANK_WHEN_IDLE: readonly string[] = ['energy_storage', 'pumped_storage'];
 const RENEWABLE = resolveFuels(['renewable']).fuels;
 
 const rowSchema = z
@@ -94,6 +96,12 @@ const rowSchema = z
     day_ahead_mw: z.number().optional().describe('Forecast made the day before.'),
     intraday_mw: z.number().optional().describe('Forecast made on the day itself.'),
     current_mw: z.number().optional().describe('Newest forecast.'),
+    output_mwh: z
+      .number()
+      .optional()
+      .describe(
+        'Energy of output_mw, or with source wind_solar_forecast of day_ahead_mw, over the intervals with a value. Only on day, week and month rows; the first and last end with the window.',
+      ),
     unreported_intervals: z
       .number()
       .int()
@@ -122,6 +130,9 @@ const summarySchema = z
       .object({
         share: z.number().describe('Share of total_output_mwh, 0 to 1.'),
         fuels: z.array(z.string()).describe('The fuels counted.'),
+        latest: pointField(
+          "The share in the newest interval for which every fuel of the 24 hours before is in: the one to give for now. It can start before newest, since an area's fuels don't all arrive at once.",
+        ).optional(),
       })
       .optional()
       .describe(
@@ -162,24 +173,29 @@ const summarySchema = z
           })
           .describe('One fuel.'),
       )
-      .describe('Largest first.'),
+      .describe(
+        'Largest first. Empty when neither areas nor fuels was given: name either to get figures by fuel.',
+      ),
   })
   .describe('One area.');
+type Summary = z.infer<typeof summarySchema>;
 
 export const getGeneration = tool('eurogrid_get_generation', {
   title: 'eurogrid_get_generation',
   description:
-    'Get electricity generation by fuel for countries or price zones: energy, share, average and peak per fuel, the renewable share, and storage charging kept apart from output. source wind_solar_forecast returns the day-ahead, intraday and current wind and solar forecasts instead. Shares are of all fuels the area reports.',
+    'Get electricity generation by fuel for countries or price zones: energy, share, average and peak per fuel, the renewable share over the window and now, and storage charging kept apart from output. Omit areas to rank every country by its renewable share, or by the share of the fuels you name. source wind_solar_forecast returns the day-ahead, intraday and current wind and solar forecasts instead. Shares are of all fuels the area reports.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    areas: requiredAreasInput(),
+    areas: areasInput(
+      'Omit for every country: the totals and renewable share of each, and figures by fuel for those named in fuels.',
+    ),
     source: choiceInput(
       ['actual', 'wind_solar_forecast'],
       'actual',
       'actual is measured output. wind_solar_forecast is what operators expected for wind and solar.',
     ),
     fuels: listInput(
-      `Fuels or groups to return, such as "solar", "nuclear", "gas", "wind", "hydro", "coal", "renewable". ${COAL_AND_GAS} Shares still count every fuel. Default: all.`,
+      `Fuels or groups to return, such as "solar", "nuclear", "gas", "wind", "hydro", "coal", "fossil", "renewable". ${COAL_AND_GAS} Shares still count every fuel. Default: all.`,
     ),
     ...windowInputs({
       clock: "the area's own time",
@@ -197,7 +213,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
     summary: z
       .array(summarySchema)
       .describe(
-        'Figures over published intervals, one entry per area with a value. With source wind_solar_forecast they are of the day-ahead forecast.',
+        'Figures over published intervals, one entry per area with a value. Without areas, the highest renewable share comes first, or with fuels the highest share of those. With source wind_solar_forecast the figures are of the day-ahead forecast, and nothing is ranked.',
       ),
     ...pagedFields(rowSchema, 'One row per interval, area and fuel, in that order.'),
     ...stagedFields,
@@ -288,16 +304,26 @@ export const getGeneration = tool('eurogrid_get_generation', {
       sources: input.stage ? await sourcesAt('native') : [],
       columns: STAGED_COLUMNS[input.source],
     });
+    // Every fuel of every country is more than a question about all of them needs.
+    const isOverview = !input.areas && !wanted;
+    const summary = results.flatMap(
+      (area) => summaryOf(area, isOverview ? [] : area.fuels.filter(isShown)) ?? [],
+    );
     notify(
       ctx,
       loadingNotice(envelope),
       lowered,
+      isOverview
+        ? 'summary has the totals of every country without its fuels. Name areas or fuels to get those.'
+        : undefined,
       pageNotice(page, input.offset, envelope.window),
       unstaged,
     );
     return {
       ...envelope,
-      summary: results.flatMap((area) => summaryOf(area, area.fuels.filter(isShown)) ?? []),
+      summary: input.areas
+        ? summary
+        : summary.sort((a, b) => rankingShare(b, wanted) - rankingShare(a, wanted)),
       ...page,
       ...staged,
     };
@@ -427,10 +453,11 @@ const energyOf = (stats: Stats | null): number => (stats ? stats.mean * stats.ho
 function summaryOf(
   { fuels, source, total, totals: all, window: { record, zone } }: AreaGeneration,
   shown: readonly FuelSeries[],
-): z.infer<typeof summarySchema> | undefined {
+): Summary | undefined {
   if (!all) return;
   const hasShares = source === 'actual' && energyOf(all) > 0;
   const last = total.value.findLastIndex((value) => !Number.isNaN(value));
+  const latest = hasShares ? latestShare(fuels, total, last) : undefined;
   const renewable = fuels.filter(({ fuel, output }) => output && RENEWABLE.includes(fuel));
   const renewableMwh = renewable.reduce((sum, { output }) => sum + energyOf(output), 0);
   return {
@@ -442,6 +469,7 @@ function summaryOf(
         renewable: {
           share: roundShare(renewableMwh / energyOf(all)),
           fuels: renewable.map(({ fuel }) => fuel),
+          ...(latest && { latest: point(latest, zone, roundShare) }),
         },
       }),
     fuels: shown
@@ -460,6 +488,48 @@ function summaryOf(
         unreported_intervals: main.value.length - (output?.intervals ?? 0),
       })),
   };
+}
+
+/**
+ * The renewable share in the newest interval that every fuel with output in the day up to `last` has reported. In a newer one
+ * only some of them are in, and a share of those can be far off: Slovakia's hydro comes an hour before its nuclear plants.
+ */
+function latestShare(
+  fuels: readonly FuelSeries[],
+  total: Timeline,
+  last: number,
+): { start: number; value: number } | undefined {
+  const dayBefore = (total.start[last] as number) - DAY;
+  const first = total.start.findIndex((start) => start > dayBefore);
+  const has = (t: Timeline | undefined, i: number) => !Number.isNaN(t?.value[i] ?? Number.NaN);
+  const due = fuels.filter(
+    ({ fuel, main }) =>
+      !BLANK_WHEN_IDLE.includes(fuel) &&
+      main.value.subarray(first, last + 1).some((value) => !Number.isNaN(value)),
+  );
+  for (let i = last; i >= first; i--) {
+    const all = total.value[i] as number;
+    const isWhole = due.every(
+      ({ main, values }) => has(main, i) || has(values.get('consumption'), i),
+    );
+    if (!isWhole || !(all > 0)) continue;
+    const renewable = fuels.reduce(
+      (sum, { fuel, main }) =>
+        RENEWABLE.includes(fuel) && has(main, i) ? sum + (main.value[i] as number) : sum,
+      0,
+    );
+    return { start: total.start[i] as number, value: renewable / all };
+  }
+  return;
+}
+
+/** What countries are ranked by: the share of the fuels asked for, or of renewables. A forecast has no shares. */
+function rankingShare(
+  { fuels, renewable }: Summary,
+  wanted: readonly string[] | undefined,
+): number {
+  if (!wanted) return renewable?.share ?? 0;
+  return fuels.reduce((sum, { share = 0 }) => sum + share, 0);
 }
 
 /** The total an area's shares divide by, on the rows' intervals. */
@@ -485,7 +555,9 @@ function rowSource(
   const means = new Map(
     [...values].map(([column, t]) => [column, isNative ? t.value : aggregate(t, to, zone).mean]),
   );
-  const absent = isNative ? undefined : aggregate(main, to, zone).absent;
+  const buckets = isNative ? undefined : aggregate(main, to, zone);
+  const absent = buckets?.absent;
+  const mwh = buckets && isLongerThanHour(to) ? energyOfBuckets(buckets) : undefined;
   // A share is of energy, so an interval without a value adds nothing to either side of it.
   const energy = isNative ? main.value : aggregate(blankAsNone(main), to, zone).mean;
   const valueAt = (column: Column, i: number) => {
@@ -511,6 +583,7 @@ function rowSource(
           day_ahead_mw: valueAt('day_ahead', i),
           intraday_mw: valueAt('intraday', i),
           current_mw: valueAt('current', i),
+          output_mwh: roundPower(mwh?.[i] ?? Number.NaN),
           unreported_intervals: hasMain ? absent?.[i] || undefined : undefined,
         }),
       };

@@ -103,7 +103,8 @@ describe('output by fuel', () => {
         area: 'FR',
         newest: '2026-12-24T04:00:00+01:00',
         total_output_mwh: 20520,
-        renewable: { share: 0.0351, fuels: ['solar'] },
+        // 120 of 820 MW in the last hour with solar, while pumped storage was charging.
+        renewable: { share: 0.0351, fuels: ['solar'], latest: at(0.1463, '23T16') },
         fuels: [
           {
             fuel: 'nuclear',
@@ -158,6 +159,67 @@ describe('output by fuel', () => {
     expect(missingFromText(answer)).toEqual([]);
   });
 
+  it('ranks every country by its renewable share when none is named, without their fuels', async () => {
+    const answer = await tools.call(getGeneration, { limit: 0 });
+    const { data } = answer;
+    // Germany's zone isn't a country, and has the same power again.
+    expect(
+      data.summary.map(({ area, fuels, renewable, total_output_mwh }: Record<string, any>) => [
+        area,
+        total_output_mwh,
+        renewable.share,
+        fuels,
+      ]),
+    ).toEqual([
+      ['DE', 264, 1, []],
+      ['PT', 4200, 0.7, []],
+      ['ES', 24000, 0.3, []],
+      ['FR', 20520, 0.0351, []],
+    ]);
+    expect(data.notice).toContain('Name areas or fuels');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('ranks every country by the fuels that are named', async () => {
+    const { data } = await tools.call(getGeneration, { fuels: ['nuclear', 'coal'], limit: 0 });
+    expect(
+      data.summary.map(({ area, fuels }: Record<string, any>) => [
+        area,
+        fuels.map(({ fuel, share }: Record<string, unknown>) => [fuel, share]),
+      ]),
+    ).toEqual([
+      ['FR', [['nuclear', 0.7018]]],
+      ['ES', [['nuclear', 0.7]]],
+      ['PT', [['hard_coal', 0.3]]],
+      ['DE', []],
+    ]);
+    expect(data).not.toHaveProperty('notice', expect.stringContaining('Name areas or fuels'));
+  });
+
+  describe('of which only some fuels have come in', () => {
+    // As Slovakia and Switzerland on 24 December 2026: hydro and solar are there an hour or more before the rest.
+    const late = useTools(
+      {
+        series: [
+          generation('SK', 'nuclear', START, times(23, 800)),
+          generation('SK', 'run_of_river', START, times(24, 200)),
+          // Idle at the end, which it files as nothing.
+          generation('SK', 'pumped_storage', START, times(5, 50)),
+        ],
+      },
+      { now: '2026-12-24T05:00Z' },
+    );
+
+    it('has the share now from the newest interval with all of them', async () => {
+      const { data } = await late.call(getGeneration, { areas: ['Slovakia'], limit: 0 });
+      expect(data.summary[0].newest).toBe('2026-12-24T04:00:00+01:00');
+      expect(data.summary[0].renewable.latest).toEqual({
+        value: 0.2,
+        start: '2026-12-24T03:00:00+01:00',
+      });
+    });
+  });
+
   it('comes in rows that leave out what was not reported, and never subtract charging', async () => {
     const { data } = await tools.call(getGeneration, { areas: ['France'], limit: 3 });
     const base = { area: 'FR', start: '2026-12-23T05:00:00+01:00' };
@@ -183,6 +245,7 @@ describe('output by fuel', () => {
         start: '2026-12-23T00:00:00+01:00',
         fuel: 'nuclear',
         output_mw: 600,
+        output_mwh: 14400,
         share: 0.7672,
       },
       {
@@ -190,6 +253,7 @@ describe('output by fuel', () => {
         start: '2026-12-23T00:00:00+01:00',
         fuel: 'solar',
         output_mw: 120,
+        output_mwh: 720,
         share: 0.0384,
         unreported_intervals: 18,
       },
@@ -369,8 +433,9 @@ describe('output by fuel', () => {
     });
     expect(data.areas).toMatchObject([{ input: 'España', code: 'ES' }]);
     expect(data.window).toEqual({ from: '2026-12-23', to: '2026-12-23' });
-    const none = await tools.call(getGeneration, { areas: [' '] });
-    expect(none.error?.reason).toBe('invalid_arguments');
+    // A list of blanks counts as left out, which means every country.
+    const every = await tools.call(getGeneration, { areas: [' '], limit: 0 });
+    expect(every.data.summary).toHaveLength(4);
   });
 });
 

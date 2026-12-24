@@ -247,7 +247,7 @@ const outagesSchema = z
       .describe(`The units with most energy unavailable that day, at most ${LARGEST_UNITS}.`),
   })
   .describe(
-    'Plant capacity out of service during the day, from every notice filed by now, also those filed after the auction. Covers changes of 100 MW or more.',
+    'Plant capacity out of service during the day, from every notice filed by now, also those filed after the auction. Operators file changes from 100 MW as a rule, so smaller ones can be missing.',
   );
 
 const rowSchema = z
@@ -301,7 +301,9 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
       ),
     neighbours: z
       .array(neighbourSchema)
-      .describe('Prices in the neighbouring zones, most intervals at the same price first.'),
+      .describe(
+        'Prices in the neighbouring zones, most intervals at the same price first. To check whether day-ahead schedules hit offered transfer capacity on a border, call eurogrid_get_flows with basis "scheduled_day_ahead".',
+      ),
     outages: outagesSchema.optional(),
     rows: z.array(rowSchema).describe('The day by hour or by published price interval.'),
   }),

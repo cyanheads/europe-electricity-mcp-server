@@ -286,7 +286,13 @@ describe('a unit', () => {
 
     const daily = await read({ units: ['Wehr 1'], ...DAY18, resolution: 'day' });
     expect(daily.data.rows).toEqual([
-      { ...named, start: '2026-12-18T00:00:00+01:00', output_mw: 25, consumption_mw: 40 },
+      {
+        ...named,
+        start: '2026-12-18T00:00:00+01:00',
+        output_mw: 25,
+        consumption_mw: 40,
+        output_mwh: 600,
+      },
     ]);
   });
 

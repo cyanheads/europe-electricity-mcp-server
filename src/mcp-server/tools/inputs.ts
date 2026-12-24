@@ -144,14 +144,9 @@ export function integersInput(description: string) {
 const AREAS_TEXT =
   'Countries, price zones, zone codes or EIC codes in any spelling: "Germany", "DE-LU", "no2", "Southern Norway", "10YNO-2--------T".';
 
-/** `areas` where leaving it out has a meaning, which `omission` states: "Omit for every price zone." */
+/** `areas`. `omission` states what leaving it out means: "Omit for every price zone." */
 export function areasInput(omission: string) {
   return listInput(`${AREAS_TEXT} ${omission}`);
-}
-
-/** `areas` where at least one is needed. */
-export function requiredAreasInput() {
-  return requiredListInput(AREAS_TEXT);
 }
 
 /** `area`, for a tool that reads one. A list of one name is that name. */
@@ -205,7 +200,7 @@ export function windowInputs({
 }) {
   return {
     from: textInput(
-      `Start of the window: a date (2026-07-07), a month (2026-07), "today", "yesterday", "tomorrow", or a timestamp (2026-07-07T13:00+02:00). Dates are whole days in ${clock}. Without \`to\`, the window ${openEnd}. Omit both for ${defaultWindow}. At most ${maxDays} days.`,
+      `Start of the window: a date (2026-07-07), a month (2026-07), "today", "yesterday", "tomorrow", "now", or a timestamp (2026-07-07T13:00+02:00). Dates are whole days in ${clock}. Without \`to\`, the window ${openEnd}. Omit both for ${defaultWindow}. At most ${maxDays} days.`,
     ),
     to: textInput(
       'End of the window, in the same forms. A date or month is included whole; a timestamp is where the window stops. Without `from`, only that day is read.',

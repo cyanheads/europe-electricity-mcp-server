@@ -6,7 +6,7 @@
 
 import { once } from 'node:events';
 import { prepareCacheDir } from '@/services/cache/cache-dir.js';
-import { createLoadWorker } from '@/services/cache/loader.js';
+import { createLoadWorker } from '@/services/cache/load-thread.js';
 import type { FileKey } from '@/services/types.js';
 
 /** The argument, as JSON: the cache directory, and the files to load in order. */

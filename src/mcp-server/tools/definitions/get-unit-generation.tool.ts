@@ -50,9 +50,14 @@ import {
   withFiles,
 } from '@/services/cache/serve-call.js';
 import { roundPower, roundShare } from '@/services/rounding.js';
-import { aggregate, onGrid } from '@/services/series/aggregate.js';
+import {
+  aggregate,
+  energyOfBuckets,
+  isLongerThanHour,
+  onGrid,
+} from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
-import { checkRequestSize, eachSlice } from '@/services/series/slices.js';
+import { checkRequestSize, eachSlice, pauser } from '@/services/series/slices.js';
 import { statsOf } from '@/services/series/stats.js';
 import { toTimeline } from '@/services/series/timeline.js';
 import { dueAt } from '@/services/time/due.js';
@@ -94,6 +99,12 @@ const rowSchema = z
       .optional()
       .describe(
         'Power drawn: charging or pumping for storage, own use for other plants. Never subtracted from output.',
+      ),
+    output_mwh: z
+      .number()
+      .optional()
+      .describe(
+        'Energy produced, over the intervals with a value. Only on day, week and month rows; the first and last end with the window.',
       ),
     unreported_intervals: z
       .number()
@@ -146,7 +157,7 @@ const coverageSchema = z
 export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
   title: 'eurogrid_get_unit_generation',
   description:
-    'Get what named power plant units produced, with average output as a share of registered capacity and hours at zero. Takes unit or plant names or EIC codes; a plant name covers all its units. Published five days after delivery, for units of 100 MW or more. To learn why a unit was off use eurogrid_search_outages.',
+    'Get what named power plant units produced, with average output as a share of registered capacity and hours at zero. Takes unit or plant names or EIC codes; a plant name covers all its units. Values come within hours in some areas, such as France and Poland, and after up to five days in most. Covers larger units, as a rule from 100 MW. To learn why a unit was off use eurogrid_search_outages.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     units: requiredListInput(
@@ -214,10 +225,14 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     checkStaging(input.stage);
     const { limit, notice: lowered } = LIMIT.apply(input.limit);
     const now = getServices().now();
-    const registry = await withFiles(ctx, [{ dataset: 'units', period: 'all' }], (ensured) => ({
-      ensured,
-      ...namedUnits(input.units, getServices().units()),
-    }));
+    const registry = await withFiles(
+      ctx,
+      [{ dataset: 'units', period: 'all' }],
+      async (ensured) => ({
+        ensured,
+        ...(await namedUnits(input.units, getServices().units(), ctx.signal)),
+      }),
+    );
     const { ambiguous, units: named, unresolved } = registry;
     const isLoaded = registry.ensured.ready.length > 0;
     if (isLoaded && named.length === 0 && ambiguous.length === 0) {
@@ -348,10 +363,17 @@ interface Names {
 }
 
 /** What the names stand for. A unit named twice comes once. */
-function namedUnits(inputs: readonly string[], index: UnitIndex): Names {
+async function namedUnits(
+  inputs: readonly string[],
+  index: UnitIndex,
+  signal: AbortSignal,
+): Promise<Names> {
   const units = new Map<string, NamedUnit>();
   const names: Omit<Names, 'units'> = { ambiguous: [], unresolved: [] };
+  // Each name is looked for among all those in the registry.
+  const pause = pauser(signal);
   for (const input of inputs) {
+    await pause();
     const match = index.match(input);
     if (match.kind === 'none') {
       names.unresolved.push({ input, closest: index.closest(input) });
@@ -604,7 +626,9 @@ function rowsOf(unit: UnitOutput, to: Resolution): RowSource<Row> {
         ),
     };
   }
-  const { absent, mean, start } = aggregate(produced, to, area.timeZone);
+  const buckets = aggregate(produced, to, area.timeZone);
+  const { absent, mean, start } = buckets;
+  const mwh = isLongerThanHour(to) ? energyOfBuckets(buckets) : undefined;
   const consumption = aggregate(orZero(drawn, output), to, area.timeZone).mean;
   return {
     start,
@@ -615,6 +639,7 @@ function rowsOf(unit: UnitOutput, to: Resolution): RowSource<Row> {
         reported({
           output_mw: roundPower(mean[i] ?? Number.NaN),
           consumption_mw: roundPower(consumption[i] ?? Number.NaN) || undefined,
+          output_mwh: roundPower(mwh?.[i] ?? Number.NaN),
           unreported_intervals: absent[i] || undefined,
         }),
       ),

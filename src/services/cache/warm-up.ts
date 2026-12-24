@@ -56,7 +56,11 @@ async function loadCurrent(loader: Loader, now: number, signal: AbortSignal): Pr
 /** Loads one file. Returns why that failed, whether or not a stored copy stands in for it, or undefined. */
 async function failureOf(loader: Loader, file: FileKey, signal: AbortSignal): Promise<unknown> {
   try {
-    using ensured = await loader.ensure([file], { budgetMs: FILE_BUDGET_MS, signal });
+    using ensured = await loader.ensure([file], {
+      budgetMs: FILE_BUDGET_MS,
+      optional: file.dataset === 'offered_capacity',
+      signal,
+    });
     return ensured.ready[0]?.error?.data?.reason;
   } catch (error) {
     signal.throwIfAborted();

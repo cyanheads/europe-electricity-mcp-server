@@ -16,6 +16,7 @@ import { sec } from '../../../services/series/series-of.js';
 const NORWAY = eicOf('NO');
 const SPAIN = eicOf('ES');
 const POLAND = eicOf('PL');
+const BELGIUM = eicOf('BE');
 const CZ = eicOf('CZ');
 const NO2 = eicOf('NO2');
 const DE = eicOf('DE_LU');
@@ -51,6 +52,11 @@ const SEED: Seed = {
     ...inYears(POLAND, 'gas', { 2027: 6000 }),
     ...inYears(POLAND, 'hard_coal', { 2027: 22_000 }),
     ...inYears(POLAND, 'lignite', { 2027: 8000 }),
+    // Only one of its fuels is filed for the second year.
+    ...inYears(BELGIUM, 'gas', { 2022: 6900, 2023: 7000 }),
+    ...inYears(BELGIUM, 'nuclear', { 2022: 4937 }),
+    ...inYears(BELGIUM, 'oil', { 2022: 200.5 }),
+    ...inYears(BELGIUM, 'marine', { 2022: 0 }),
   ],
   units: [
     ...publishedUnits().map((record) => ({ ...record, fuel: 'nuclear' })),
@@ -271,6 +277,30 @@ describe('capacity by fuel', () => {
     expect(await noteOf({ areas: ['Norway'], years: [2025], fuels: ['gas', 'solar'] })).toEqual([]);
     expect(await noteOf({ areas: ['Norway'], fuels: ['solar'] })).toEqual([]);
     expect(await noteOf({ areas: ['Norway'], years: [2024, 2025] })).toEqual([]);
+  });
+
+  it('is partial for a year that lists fewer fuels than the one before, and names them', async () => {
+    const of = async (args: Record<string, unknown>) => {
+      const { data } = await read({ areas: ['Belgium'], ...args });
+      return { mw: data.totals.at(-1)?.mw, notes: data.notes, outcome: data.outcome };
+    };
+    const note =
+      "BE has no figure for 2023 for oil, nuclear, which came to 5137.5 MW in 2022. The platform doesn't say whether that capacity is gone or not filed, so the total for 2023 can be too low.";
+    expect(await of({ years: [2023] })).toEqual({ mw: 7000, notes: [note], outcome: 'partial' });
+    expect(await of({ years: [2022, 2023] })).toMatchObject({ notes: [note], outcome: 'partial' });
+    // A fuel that wasn't asked for is not missed, and neither is one that had nothing before.
+    expect(await of({ years: [2023], fuels: ['gas', 'marine'] })).toEqual({
+      mw: 7000,
+      notes: [],
+      outcome: 'complete',
+    });
+    expect(await of({ years: [2022] })).toMatchObject({ notes: [], outcome: 'complete' });
+    // Without any of the fuels asked for there is no total that could be too low.
+    expect(await of({ years: [2023], fuels: ['nuclear'] })).toEqual({
+      mw: undefined,
+      notes: ['No nuclear is published for 2023, though other fuels are: BE.'],
+      outcome: 'partial',
+    });
   });
 
   it('names what to change when nothing matches', async () => {

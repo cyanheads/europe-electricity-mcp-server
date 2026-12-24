@@ -4,21 +4,22 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite';
-import { Worker } from 'node:worker_threads';
 import { internalError, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import type { Account } from '@/config/server-config.js';
 import type { CachePaths } from '@/services/cache/cache-dir.js';
-import type { LoadJob, LoadReply } from '@/services/cache/load-file.js';
+import { createLoadWorker, type LoadWorker } from '@/services/cache/load-thread.js';
 import { readFile } from '@/services/cache/reader.js';
 import { DamagedZipError } from '@/services/cache/zip.js';
 import { createAuth } from '@/services/entsoe/auth.js';
 import { createFileLibrary, createPost, formatChanged } from '@/services/entsoe/client.js';
 import { createUpstreamFiles, type ExportedFile, keyOf } from '@/services/entsoe/export-log.js';
 import type { FileKey } from '@/services/types.js';
+import { untilAborted } from '@/services/until-aborted.js';
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const LOADS_AT_ONCE = 4;
+const OPTIONAL_LOADS_AT_ONCE = 1;
 const DAY_SECONDS = 86_400;
 
 /** What became of the files a call asked for. Disposing it releases them for eviction. */
@@ -52,7 +53,7 @@ export interface Loader {
    */
   ensure(
     files: readonly FileKey[],
-    opts: { budgetMs: number; signal: AbortSignal },
+    opts: { budgetMs: number; optional?: boolean; signal: AbortSignal },
   ): Promise<EnsureResult>;
 }
 
@@ -66,14 +67,6 @@ export interface LoaderDeps {
   paths: () => CachePaths;
   /** Stores the downloaded files. A worker thread unless given. */
   worker?: LoadWorker;
-}
-
-/** Runs load jobs one at a time, in order. */
-export interface LoadWorker {
-  /** Stops at once. The running job and those that wait fail. */
-  dispose(): Promise<void>;
-  /** `job` is called when its turn comes. Never rejects. */
-  run(job: () => LoadJob): Promise<LoadReply>;
 }
 
 type Settled = { error: McpError; kind: 'failed' } | { kind: 'absent' } | { kind: 'current' };
@@ -92,7 +85,7 @@ export function createLoader({
   const post = createPost(life.signal);
   const library = createFileLibrary(createAuth(account, post), post);
   const upstream = createUpstreamFiles(library, () => paths().tmp, now);
-  const inTurn = createQueue(LOADS_AT_ONCE);
+  const inTurn = createQueue(LOADS_AT_ONCE, OPTIONAL_LOADS_AT_ONCE);
 
   const loads = new Map<string, Promise<Settled>>();
   /** What each call has set going, for as long as that takes, whether the call still waits or not. */
@@ -105,7 +98,7 @@ export function createLoader({
   const unreadable = new Map<string, { error: McpError; exported: number }>();
 
   /** Makes sure that the stored copy is the current one, joining a load that is running already. */
-  async function bring(file: FileKey): Promise<Settled> {
+  async function bring(file: FileKey, optional: boolean): Promise<Settled> {
     const key = keyOf(file);
     const loading = loads.get(key);
     if (loading) return loading;
@@ -125,16 +118,18 @@ export function createLoader({
     if (stored && stored.sourceUpdated >= listed.exported) return { kind: 'current' };
     const known = unreadable.get(key);
     if (known?.exported === listed.exported) return { kind: 'failed', error: known.error };
-    return loads.get(key) ?? startLoad(key, listed);
+    return loads.get(key) ?? startLoad(key, listed, optional);
   }
 
-  function startLoad(key: string, listed: ExportedFile): Promise<Settled> {
+  function startLoad(key: string, listed: ExportedFile, optional: boolean): Promise<Settled> {
     const load = async (): Promise<Settled> => {
       try {
-        await inTurn(() =>
-          library.download(listed, { dir: paths().tmp, timeoutMs: DOWNLOAD_TIMEOUT_MS }, (zip) =>
-            store(listed, zip),
-          ),
+        await inTurn(
+          () =>
+            library.download(listed, { dir: paths().tmp, timeoutMs: DOWNLOAD_TIMEOUT_MS }, (zip) =>
+              store(listed, zip, optional),
+            ),
+          optional,
         );
         return { kind: 'current' };
       } catch (cause) {
@@ -158,21 +153,28 @@ export function createLoader({
     return settled;
   }
 
-  async function store({ exported, file }: ExportedFile, zip: string): Promise<void> {
+  async function store(
+    { exported, file }: ExportedFile,
+    zip: string,
+    optional: boolean,
+  ): Promise<void> {
     let marked: FileKey[] = [];
-    const reply = await worker.run(() => {
-      marked = [...read.values()];
-      read.clear();
-      return {
-        cacheMaxMb,
-        db: paths().db,
-        file,
-        keep: [...held].flat(),
-        read: marked,
-        sourceUpdated: exported,
-        zip,
-      };
-    });
+    const reply = await worker.run(
+      () => {
+        marked = [...read.values()];
+        read.clear();
+        return {
+          cacheMaxMb,
+          db: paths().db,
+          file,
+          keep: [...held].flat(),
+          read: marked,
+          sourceUpdated: exported,
+          zip,
+        };
+      },
+      optional ? { optional: true } : undefined,
+    );
     if (reply.kind === 'loaded') {
       const { badRows, duplicates, evicted, rows } = reply;
       const context = contextOf(file, { rows, badRows, duplicates, evicted: evicted.length });
@@ -201,7 +203,7 @@ export function createLoader({
   }
 
   return {
-    async ensure(files, { budgetMs, signal }) {
+    async ensure(files, { budgetMs, optional = false, signal }) {
       const stop = AbortSignal.any([signal, life.signal]);
       stop.throwIfAborted();
       const wanted = [...new Map(files.map((file) => [keyOf(file), file])).values()];
@@ -213,7 +215,9 @@ export function createLoader({
         const settled = new Map<FileKey, Settled>();
         const settleAll = async () => {
           try {
-            await Promise.all(wanted.map(async (file) => settled.set(file, await bring(file))));
+            await Promise.all(
+              wanted.map(async (file) => settled.set(file, await bring(file, optional))),
+            );
           } finally {
             running.delete(all);
           }
@@ -310,99 +314,60 @@ function contextOf({ dataset, period }: FileKey, details: Record<string, unknown
 
 /** Resolves once `work` has, or after `ms`. Rejects when `work` or `signal` does so first. */
 async function waitFor(work: Promise<unknown>, ms: number, signal: AbortSignal): Promise<void> {
-  const { promise: stopped, reject, resolve } = Promise.withResolvers<void>();
+  const { promise: timeIsUp, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(resolve, ms);
-  const abort = () => reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
   try {
-    await Promise.race([work, stopped]);
+    await untilAborted(Promise.race([work, timeIsUp]), signal);
   } finally {
     clearTimeout(timer);
-    signal.removeEventListener('abort', abort);
   }
 }
 
-/** Runs at most `most` tasks at once, the others in the order they came. */
-function createQueue(most: number): <T>(task: () => Promise<T>) => Promise<T> {
-  let free = most;
-  const waiting: (() => void)[] = [];
-  return async (task) => {
-    if (free > 0) free--;
-    else await new Promise<void>((go) => waiting.push(go));
+/**
+ * Runs at most `most` tasks at once, required tasks always ahead of optional ones. Optional tasks use at most
+ * `optionalMost` slots and start only when no required task is waiting.
+ */
+function createQueue(
+  most: number,
+  optionalMost: number,
+): <T>(task: () => Promise<T>, optional?: boolean) => Promise<T> {
+  let active = 0;
+  let activeOptional = 0;
+  const waitingRequired: (() => void)[] = [];
+  const waitingOptional: (() => void)[] = [];
+
+  const dispatch = () => {
+    while (active < most) {
+      const go = waitingRequired.shift();
+      if (!go) break;
+      active++;
+      go();
+    }
+    while (active < most && activeOptional < optionalMost) {
+      const go = waitingOptional.shift();
+      if (!go) break;
+      active++;
+      activeOptional++;
+      go();
+    }
+  };
+
+  return async (task, optional = false) => {
+    const canStart = optional
+      ? active < most && activeOptional < optionalMost && waitingRequired.length === 0
+      : active < most;
+    if (canStart) {
+      active++;
+      if (optional) activeOptional++;
+    } else {
+      await new Promise<void>((go) => (optional ? waitingOptional : waitingRequired).push(go));
+    }
     try {
       return await task();
     } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else free++;
+      active--;
+      if (optional) activeOptional--;
+      dispatch();
     }
-  };
-}
-
-/** A thread that starts with the first job and ends when none is left. After it dies, the next job starts a new one. */
-export function createLoadWorker(entry = new URL('./load-worker.js', import.meta.url)): LoadWorker {
-  let thread: Worker | undefined;
-  let answer: ((reply: LoadReply) => void) | undefined;
-  let jobs = 0;
-  let last: Promise<unknown> = Promise.resolve();
-  let disposed = false;
-
-  function start(): Worker {
-    const started = new Worker(entry);
-    const died = (error?: unknown) => {
-      // Its exit follows an error, and by then another thread can have taken over.
-      if (thread !== started) return;
-      thread = undefined;
-      answer?.(notStored(error));
-    };
-    started.on('message', (reply: LoadReply) => answer?.(reply));
-    started.on('error', died);
-    started.on('exit', () => died());
-    return started;
-  }
-
-  async function stop(): Promise<void> {
-    const stopping = thread;
-    thread = undefined;
-    await stopping?.terminate();
-  }
-
-  async function handOver(job: () => LoadJob): Promise<LoadReply> {
-    if (disposed) return notStored();
-    const { promise, resolve } = Promise.withResolvers<LoadReply>();
-    answer = resolve;
-    try {
-      thread ??= start();
-      thread.postMessage(job());
-    } catch (error) {
-      return notStored(error);
-    }
-    return await promise;
-  }
-
-  return {
-    run(job) {
-      jobs++;
-      const reply = last.then(() => handOver(job));
-      last = reply.then(async () => {
-        jobs--;
-        if (jobs === 0) await stop();
-      });
-      return reply;
-    },
-    async dispose() {
-      disposed = true;
-      await stop();
-      answer?.(notStored());
-      await last;
-    },
-  };
-}
-
-function notStored(error?: unknown): LoadReply {
-  return {
-    kind: 'failed',
-    cause: 'cache_error',
-    message: error instanceof Error ? error.message : 'The thread that stores files stopped.',
   };
 }

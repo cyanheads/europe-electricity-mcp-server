@@ -49,7 +49,7 @@ import type { EnsureResult } from '@/services/cache/loader.js';
 import { newestInterval, readLoadRanges, readSeries } from '@/services/cache/reader.js';
 import { filesRead, withFiles } from '@/services/cache/serve-call.js';
 import { roundPower } from '@/services/rounding.js';
-import { aggregate } from '@/services/series/aggregate.js';
+import { aggregate, energyOfBuckets, isLongerThanHour } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
 import { difference, overlapNotes, regrid } from '@/services/series/side-by-side.js';
 import { eachSlice } from '@/services/series/slices.js';
@@ -82,9 +82,14 @@ const LIMIT = countLimit({ default: 100, cap: 8000 });
 const LOAD = { dataset: 'load', columns: ['load'] } as const;
 const FORECAST = { dataset: 'load_forecast', columns: ['load'] } as const;
 
-/** How far ahead each longer horizon can be published, in days. It decides which files a window without `to` looks in. */
-const LOOKAHEAD_DAYS = { week_ahead: 14, month_ahead: 62, year_ahead: MAX_DAYS } as const;
+/**
+ * How many days ahead a window without `to` looks for files. Areas publish further than a horizon is called: some file days of
+ * the week-ahead forecast for 16 days, and France weeks of the month-ahead one for half a year.
+ */
+const LOOKAHEAD_DAYS = { week_ahead: 31, month_ahead: MAX_DAYS, year_ahead: MAX_DAYS } as const;
 type LongHorizon = keyof typeof LOOKAHEAD_DAYS;
+/** An end for `readLoadRanges()` that takes in every range of the files. */
+const NO_END = Number.MAX_SAFE_INTEGER;
 
 const inputSchema = z.object({
   areas: areasInput('Omit for every country.'),
@@ -117,6 +122,12 @@ const rowSchema = z
         'End of the day or week a range is for, not included. The first and last can reach outside the window.',
       ),
     load_mw: z.number().optional().describe('Measured load.'),
+    energy_mwh: z
+      .number()
+      .optional()
+      .describe(
+        'Energy used, over the intervals with a measured load. Only on day, week and month rows; the first and last end with the window.',
+      ),
     forecast_mw: z.number().optional().describe('Day-ahead forecast, over the whole row.'),
     error_mw: z
       .number()
@@ -370,7 +381,9 @@ function loadRows(
   to: Resolution,
 ): RowSource<Row> {
   const [measured, expected] = [regrid(load, grid), regrid(forecast, grid)];
-  const { absent, mean: loads, start } = aggregate(measured, to, zone);
+  const buckets = aggregate(measured, to, zone);
+  const { absent, mean: loads, start } = buckets;
+  const mwh = isLongerThanHour(to) ? energyOfBuckets(buckets) : undefined;
   const { mean: forecasts } = aggregate(expected, to, zone);
   const { mean: errors } = aggregate(difference(measured, expected), to, zone);
   const mean = (values: Float64Array, i: number) => {
@@ -385,6 +398,7 @@ function loadRows(
       start: formatLocal(start[i] as number, zone),
       ...reported({
         load_mw: mean(loads, i),
+        energy_mwh: roundPower(mwh?.[i] ?? Number.NaN),
         forecast_mw: mean(forecasts, i),
         error_mw: roundPower(errors[i] as number),
         unreported_intervals: Number.isNaN(loads[i]) ? undefined : absent[i] || undefined,
@@ -409,9 +423,9 @@ async function forecastRanges(
     ensured,
     areas: await eachSlice(call.areas, ctx.signal, (window) => {
       const { record, span, zone } = window;
-      const until = { from: span.from, to: Math.max(span.to, now + 2 * MAX_DAYS * DAY) };
+      const onward = { from: span.from, to: NO_END };
       const from = filesRead([...call.searched, ensured]);
-      const known = read((db) => readLoadRanges(db, horizon, until, from, [record.eic]))
+      const known = read((db) => readLoadRanges(db, horizon, onward, from, [record.eic]))
         .map((range) => localRange(range, zone))
         .filter(({ end, max, min }) => end > span.from && !Number.isNaN(max + min));
       return {
@@ -517,14 +531,14 @@ async function lastPublishedDate(
   horizon: LongHorizon,
 ): Promise<{ date?: string; ensured: EnsureResult }> {
   const now = getServices().now();
-  const ahead = { from: now, to: now + LOOKAHEAD_DAYS[horizon] * DAY };
-  const files = monthsOf(ahead).map(
+  const files = monthsOf({ from: now, to: now + LOOKAHEAD_DAYS[horizon] * DAY }).map(
     (period): FileKey => ({ dataset: 'load_forecast_long', period }),
   );
   const zoneOf = new Map(areas.map(({ record }) => [record.eic, record.timeZone]));
   return await withFiles(ctx, files, (ensured, read) => {
+    const onward = { from: now, to: NO_END };
     const ranges = read((db) =>
-      readLoadRanges(db, horizon, ahead, filesRead([ensured]), [...zoneOf.keys()]),
+      readLoadRanges(db, horizon, onward, filesRead([ensured]), [...zoneOf.keys()]),
     );
     const dates = ranges.map((range) => {
       const zone = zoneOf.get(range.area) as string;

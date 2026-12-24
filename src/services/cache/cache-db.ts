@@ -3,7 +3,9 @@
  * @module services/cache/cache-db
  */
 
+import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import type { DatasetId } from '@/services/types.js';
 
 /** Raise it with any change to `SCHEMA`: every version has a file of its own. */
@@ -20,7 +22,7 @@ export const CACHE_FILE = `cache-v${SCHEMA_VERSION}.db`;
  * - `volume` is signed: positive for a surplus, negative for a deficit, 0 when symmetric.
  * - `status` holds an index into `STATUS_VALUES`, and `situation` one into `SITUATION_VALUES`; 0 is blank.
  *
- * `series.area` is the area, or the area the power leaves for `flows` and `schedules`, whose `partner` is the area it enters.
+ * `series.area` is the area, or the area the power leaves for `flows`, `schedules` and `offered_capacity`, whose `partner` is the area it enters.
  * `series.item` is a fuel of ours for `generation` and `wind_solar_forecast`, a unit code for `unit_generation` (with the
  * unit's name as `label`), and an auction for `prices`: the contract, then the sequence where one is published, as in
  * `day_ahead`, `day_ahead:1` or `intraday:3`.
@@ -35,6 +37,7 @@ export const SERIES_COLUMNS = {
   flows: ['flow'],
   schedules: ['day_ahead', 'total'],
   net_positions: ['day_ahead', 'total'],
+  offered_capacity: ['offered'],
   imbalance_prices: [
     'surplus',
     'surplus_scarcity',
@@ -89,6 +92,8 @@ create table load_range(file_id integer not null, area text not null, horizon te
 
 const BUSY_TIMEOUT_MS = 15_000;
 const SQLITE_BUSY = 5;
+/** `SQLITE_CORRUPT` and `SQLITE_NOTADB`. */
+const UNREADABLE = new Set<number | undefined>([11, 26]);
 
 /**
  * Opens the cache, creating the schema in a new file. The directory must exist. A `reader` can't write.
@@ -107,7 +112,7 @@ export function openCache(path: string, opts: { reader?: boolean } = {}): Databa
         db.exec('pragma auto_vacuum=incremental; pragma journal_mode=wal');
         break;
       } catch (error) {
-        if (!isBusy(error) || Date.now() > deadline) throw error;
+        if (resultCode(error) !== SQLITE_BUSY || Date.now() > deadline) throw error;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       }
     }
@@ -127,16 +132,28 @@ export function openCache(path: string, opts: { reader?: boolean } = {}): Databa
   }
 }
 
+/** Opens the cache as a `reader`. A file that isn't a readable database makes way for a new one: what it held can be downloaded. */
+export function openOrReplace(path: string): DatabaseSync {
+  try {
+    return openCache(path, { reader: true });
+  } catch (error) {
+    if (!UNREADABLE.has(resultCode(error))) throw error;
+    logger.warning(
+      'Replaced a cache file that could not be read',
+      requestContextService.createRequestContext({ operation: 'cache open' }),
+    );
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+    return openCache(path, { reader: true });
+  }
+}
+
 function schemaVersion(db: DatabaseSync): unknown {
   return db.prepare('pragma user_version').get()?.user_version;
 }
 
-/** SQLite's extended codes keep the primary one in the low byte. */
-function isBusy(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    'errcode' in error &&
-    typeof error.errcode === 'number' &&
-    (error.errcode & 0xff) === SQLITE_BUSY
-  );
+/** SQLite's result code. Its extended codes keep the primary one in the low byte. */
+function resultCode(error: unknown): number | undefined {
+  return error instanceof Error && 'errcode' in error && typeof error.errcode === 'number'
+    ? error.errcode & 0xff
+    : undefined;
 }

@@ -10,7 +10,7 @@ import { disposeServices, initServices } from '@/services/app-services.js';
 import { openCache } from '@/services/cache/cache-db.js';
 import { deleteFile } from '@/services/cache/evict.js';
 import { readFile, readSeries } from '@/services/cache/reader.js';
-import { newestPublished, withFiles } from '@/services/cache/serve-call.js';
+import { newestPublished, withFiles, withOptionalFiles } from '@/services/cache/serve-call.js';
 import type { FileKey } from '@/services/types.js';
 import { createUnitIndex } from '@/services/units/registry.js';
 import { runClock, until, useFakeClock } from '../../helpers/clock.js';
@@ -168,6 +168,46 @@ describe('reading files', () => {
     caller.abort(reason);
     await expect(reading).rejects.toBe(reason);
     expect(use).not.toHaveBeenCalled();
+  });
+
+  it('loads optional files with optional: true and catches operational load failures', async () => {
+    publish('2026-12', ['A', '2026-12-07 12:00', 12]);
+    publish('2026-11', ['A', '2026-11-07 12:00', 11]);
+    const ok = await withOptionalFiles(createMockContext(), [DECEMBER], (_ensured, read) =>
+      read(values),
+    );
+    expect('value' in ok && ok.value).toEqual([12]);
+
+    platform().answer('file', () => new Response('', { status: 500 }));
+    const { result } = await runClock(
+      withOptionalFiles(createMockContext(), [load('2026-11')], (_ensured, read) => read(values)),
+    );
+    expect(result).toMatchObject({
+      status: 'fulfilled',
+      value: { error: { data: { reason: 'upstream_unavailable' } } },
+    });
+  });
+
+  it('rethrows caller cancellation and programmer errors from withOptionalFiles', async () => {
+    publish('2026-12', ['A', '2026-12-07 12:00', 12]);
+    const caller = new AbortController();
+    const release = platform().hold('login');
+    const cancelled = withOptionalFiles(
+      createMockContext({ signal: caller.signal }),
+      [DECEMBER],
+      () => 'never',
+    );
+    await until(() => platform().count('login') === 1);
+    const reason = new Error('caller left');
+    caller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    release();
+
+    await expect(
+      withOptionalFiles(createMockContext(), [DECEMBER], () => {
+        throw new TypeError('bug inside reader');
+      }),
+    ).rejects.toThrow('bug inside reader');
   });
 });
 

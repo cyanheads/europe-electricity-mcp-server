@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { aggregate, onGrid } from '@/services/series/aggregate.js';
+import { aggregate, energyOfBuckets, onGrid } from '@/services/series/aggregate.js';
 import { toTimeline } from '@/services/series/timeline.js';
 import type { Resolution } from '@/services/types.js';
 import { listed, sec, seriesOf, timelineOf } from './series-of.js';
@@ -28,13 +28,39 @@ describe('aggregate', () => {
     expect(listed(aggregate(t, 'hour', BRUSSELS).mean)).toEqual([40]);
   });
 
+  it.each([
+    ['of 23 hours', '2026-03-27T23:00Z', 71, [2400, 2300, 2400]],
+    ['of 25 hours', '2026-10-23T22:00Z', 73, [2400, 2500, 2400]],
+  ])('adds up the energy of a day %s by its own length', (_, start, hours, mwh) => {
+    const t = timelineOf(start, 60, Array(hours).fill(100));
+    expect(listed(energyOfBuckets(aggregate(t, 'day', BRUSSELS)))).toEqual(mwh);
+  });
+
+  it('adds up energy over intervals of several lengths, a gap and days the window cuts', () => {
+    // From 22:00 on 6 July to 02:00 on 8 July, local: hours of 40 MW, then quarter-hours of 80 MW from 12:00 on 7 July.
+    const lengths = [...Array(14).fill(60), ...Array(56).fill(15)];
+    const values = [...Array(14).fill(40), ...Array(56).fill(80)];
+    values[3] = null; // 01:00 to 02:00 on 7 July
+    values[14] = null; // 12:00 to 12:15
+    const t = timelineOf('2026-07-06T20:00Z', lengths, values);
+    expect(listed(energyOfBuckets(aggregate(t, 'day', BRUSSELS)))).toEqual([
+      80, // 2 h x 40
+      11 * 40 + 11.75 * 80,
+      160, // 2 h x 80
+    ]);
+  });
+
   it('leaves blank intervals out of the mean, the lowest and the highest, and counts them', () => {
     const t = timelineOf('2026-07-07T10:00Z', 15, [
       ...[-8, null, 4, null],
       ...[null, null, null, null],
       ...[0, 0, 0, 6],
     ]);
-    const { absent, max, mean, min, negative } = aggregate(t, 'hour', BRUSSELS);
+    const buckets = aggregate(t, 'hour', BRUSSELS);
+    const { absent, max, mean, min, negative } = buckets;
+    // Two quarter-hours at -8 and 4 MW come to -1 MWh.
+    expect(listed(energyOfBuckets(buckets))).toEqual([-1, null, 1.5]);
+    expect([...buckets.negativeSeconds]).toEqual([900, 0, 0]);
     expect(listed(mean)).toEqual([-2, null, 1.5]);
     expect(listed(min)).toEqual([-8, null, 0]);
     expect(listed(max)).toEqual([4, null, 6]);

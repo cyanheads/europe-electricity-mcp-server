@@ -791,4 +791,10 @@ describe('a day after few others', () => {
       "last_negative_day can't tell about days without complete prices: 2026-11-25 to 2026-12-20.",
     );
   });
+
+  it('points callers from neighbours to eurogrid_get_flows for offered transfer capacity', () => {
+    const description = getPriceDrivers.output.shape.neighbours.description ?? '';
+    expect(description).toContain('eurogrid_get_flows');
+    expect(description).toContain('scheduled_day_ahead');
+  });
 });

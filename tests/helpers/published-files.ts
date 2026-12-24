@@ -28,6 +28,7 @@ const HEADERS: Readonly<Record<DatasetId, string>> = {
   flows: `DateTime(UTC)|ResolutionCode|${OUT_IN}|Flow[MW]|UpdateTime(UTC)`,
   schedules: `DateTime(UTC)|ResolutionCode|${OUT_IN}|DayAheadCapacity[MW]|TotalCapacity[MW]|UpdateTime(UTC)`,
   net_positions: `DateTime(UTC)|ResolutionCode|${AREA}|DayAheadCapacity[MW]|DayAheadSchedulesDirection|TotalCapacity[MW]|TotalSchedulesDirection|UpdateTime(UTC)`,
+  offered_capacity: `InstanceCode|DateTime(UTC)|ResolutionCode|ContractType|Sequence|${OUT_IN}|Capacity[MW]|UpdateTime(UTC)`,
   generation_outages: `${NOTICE}|Type|${AREA}|AssetCode|AssetName|AssetType|ProductionType|AvailableCapacity[MW]|${FILED}`,
   transmission_outages: `${NOTICE}|Type|${OUT_IN}|AssetsCodes|AssetsNames|AssetsTypes|AssetsLocations|NewNTC[MW]|${FILED}`,
   transmission_asset_outages: `${NOTICE}|Type|AreaCodes|AreaDisplayNames|AreaTypeCodes|AreaMapCodes|AssetCode|AssetName|AssetType|InstalledCapacity[MW]|AvailableCapacity[MW]|${FILED}`,

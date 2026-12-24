@@ -30,10 +30,14 @@ export const dataframeDescribe = withCanvas(
               arguments: z
                 .record(z.string(), z.unknown())
                 .describe(
-                  'Arguments of that call, to repeat it if the table expires. A table always holds the published intervals.',
+                  'Arguments of that call, to repeat it if the table expires. A table holds the published intervals, or for outages the notices, whatever row size the call asked for.',
                 ),
               created_at: z.string().describe('When it was made.'),
-              expires_at: z.string().describe('When it is dropped; each query over it renews it.'),
+              expires_at: z
+                .string()
+                .describe(
+                  'When it is dropped. Each query over it puts that off, but all staged tables go together some days after the first was made, 7 by default.',
+                ),
               row_count: z.number().int().describe('Rows.'),
               columns: z
                 .array(

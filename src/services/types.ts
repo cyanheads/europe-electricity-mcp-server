@@ -20,6 +20,7 @@ export type DatasetId =
   | 'flows'
   | 'schedules'
   | 'net_positions'
+  | 'offered_capacity'
   | 'generation_outages'
   | 'transmission_outages'
   | 'transmission_asset_outages'
@@ -144,8 +145,10 @@ export interface StoredSeries {
 
 /** Every interval of a window in order, NaN where the value is absent. */
 export interface Timeline {
-  /** Length of each interval. */
+  /** Length of each interval, clipped to the window. */
   minutes: Uint16Array;
+  /** Unclipped published length of each interval, when built from stored series. */
+  publishedMinutes?: Uint16Array;
   start: Float64Array;
   value: Float64Array;
 }
@@ -157,7 +160,12 @@ export interface Buckets {
   max: Float64Array;
   mean: Float64Array;
   min: Float64Array;
+  /** Intervals below 0. */
   negative: Uint16Array;
+  /** How much of the bucket they take up. */
+  negativeSeconds: Float64Array;
+  /** How much of the bucket has a value. */
+  seconds: Float64Array;
   start: Float64Array;
 }
 

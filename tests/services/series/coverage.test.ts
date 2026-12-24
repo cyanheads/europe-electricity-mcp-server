@@ -241,6 +241,15 @@ describe('coverageOf', () => {
       expect(cover(lay(series, '2026-07-07T10:00Z', '2026-07-07T12:20Z')).intervalMinutes).toBe(60);
     });
 
+    it('is the published one when a sub-interval window cuts the only interval short', () => {
+      const quarter = [{ minutes: 15, start: '2026-07-07T10:00Z', values: [1, 2] }];
+      const hourly = [{ minutes: 60, start: '2026-07-07T10:00Z', values: [1] }];
+      expect(cover(lay(quarter, '2026-07-07T10:05Z', '2026-07-07T10:06Z')).intervalMinutes).toBe(
+        15,
+      );
+      expect(cover(lay(hourly, '2026-07-07T10:25Z', '2026-07-07T10:26Z')).intervalMinutes).toBe(60);
+    });
+
     it('is unknown without a value', () => {
       expect(cover(timelineOf('2026-07-07T10:00Z', 15, [null])).intervalMinutes).toBeNull();
     });

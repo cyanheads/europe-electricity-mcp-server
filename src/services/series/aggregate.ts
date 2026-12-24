@@ -6,6 +6,8 @@
 import { bucketEnd } from '@/services/time/zones.js';
 import type { Buckets, Resolution, Timeline } from '@/services/types.js';
 
+const HOUR = 3600;
+
 /**
  * The value of `t` over each interval of `grid`, weighted by time. NaN where `t` doesn't cover the whole interval: a mean of
  * the rest would hide the gap, and the result has no place to say so.
@@ -36,16 +38,22 @@ export function aggregate(t: Timeline, to: Resolution, zone: string): Buckets {
   return reduceInto(t, Float64Array.from(starts), Float64Array.from(stops));
 }
 
+/** Whether rows of this size say how much time or energy they come to. Up to an hour, their mean in MW already does. */
+export function isLongerThanHour(to: Resolution): boolean {
+  return to === 'day' || to === 'week' || to === 'month';
+}
+
+/** The MWh of each bucket of a series in MW, over its intervals with a value. NaN in a bucket without any. */
+export function energyOfBuckets({ mean, seconds }: Buckets): Float64Array {
+  return mean.map((mw, i) => (mw * (seconds[i] as number)) / HOUR);
+}
+
 function endsOf(t: Timeline): Float64Array {
   return t.start.map((start, i) => start + (t.minutes[i] as number) * 60);
 }
 
-/** Reduces `t` into stretches of time that are in order and don't overlap. `seconds` is how much of each has a value. */
-function reduceInto(
-  t: Timeline,
-  start: Float64Array,
-  end: Float64Array,
-): Buckets & { seconds: Float64Array } {
+/** Reduces `t` into stretches of time that are in order and don't overlap. */
+function reduceInto(t: Timeline, start: Float64Array, end: Float64Array): Buckets {
   const size = start.length;
   const into = {
     start,
@@ -54,6 +62,7 @@ function reduceInto(
     min: new Float64Array(size).fill(Number.NaN),
     max: new Float64Array(size).fill(Number.NaN),
     negative: new Uint16Array(size),
+    negativeSeconds: new Float64Array(size),
     absent: new Uint16Array(size),
     seconds: new Float64Array(size),
   };
@@ -68,6 +77,7 @@ function reduceInto(
     let max = Number.NEGATIVE_INFINITY;
     let seconds = 0;
     let negative = 0;
+    let negativeSeconds = 0;
     let absent = 0;
     // Summing differences from the first value returns a value that doesn't change exactly as published.
     let base = Number.NaN;
@@ -84,7 +94,10 @@ function reduceInto(
       seconds += weight;
       if (value < min) min = value;
       if (value > max) max = value;
-      if (value < 0) negative++;
+      if (value < 0) {
+        negative++;
+        negativeSeconds += weight;
+      }
     }
     into.absent[bucket] = absent;
     if (seconds === 0) continue;
@@ -92,6 +105,7 @@ function reduceInto(
     into.min[bucket] = min;
     into.max[bucket] = max;
     into.negative[bucket] = negative;
+    into.negativeSeconds[bucket] = negativeSeconds;
     into.seconds[bucket] = seconds;
   }
   return into;

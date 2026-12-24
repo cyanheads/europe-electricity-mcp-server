@@ -45,7 +45,7 @@ import { getServices } from '@/services/app-services.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
 import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
 import { roundPrice } from '@/services/rounding.js';
-import { aggregate } from '@/services/series/aggregate.js';
+import { aggregate, isLongerThanHour } from '@/services/series/aggregate.js';
 import { coverageOf } from '@/services/series/coverage.js';
 import {
   AUCTION_ITEMS,
@@ -55,7 +55,7 @@ import {
   currencyNotes,
   intervalsIn,
 } from '@/services/series/price-series.js';
-import { wholeMonths } from '@/services/series/side-by-side.js';
+import { monthsAround } from '@/services/series/side-by-side.js';
 import { eachSlice } from '@/services/series/slices.js';
 import { type Stats, statsOf } from '@/services/series/stats.js';
 import { toTimeline } from '@/services/series/timeline.js';
@@ -71,6 +71,7 @@ import type {
   Timeline,
 } from '@/services/types.js';
 
+const HOUR = 3600;
 const MAX_DAYS = 366;
 const LIMIT = countLimit({ default: 100, cap: 7000 });
 
@@ -112,6 +113,12 @@ const rowSchema = z
       .int()
       .optional()
       .describe('Published intervals below 0 in the row, on the same rows as min.'),
+    negative_hours: z
+      .number()
+      .optional()
+      .describe(
+        'Hours below 0 in the row. Only on day, week and month rows; compare these and not the intervals, whose length differs between zones and years.',
+      ),
     unreported_intervals: z
       .number()
       .int()
@@ -138,13 +145,14 @@ const summarySchema = z
 export const getPrices = tool('eurogrid_get_prices', {
   title: 'eurogrid_get_prices',
   description:
-    'Get day-ahead or intraday electricity prices for any number of European price zones, with mean, lowest and highest price and the count of negative intervals per zone. Omit areas to compare every zone. Countries with several price zones (Italy, Sweden, Norway, Denmark) return each zone. Prices are in the published currency per MWh.',
+    "Get wholesale electricity prices from the day-ahead or intraday auctions for any number of European price zones, with the mean, lowest and highest price and the hours below zero per zone. Omit areas to compare every zone. Countries with several price zones (Italy, Sweden, Norway, Denmark) return each zone. Prices are in the published currency per MWh. For the forecasts and conditions behind one zone's prices on a day use eurogrid_get_price_drivers.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     areas: areasInput('Omit for every price zone.'),
     ...windowInputs({
       clock: "the market's clock (Central European time in nearly every zone)",
-      defaultWindow: 'the newest published market day',
+      defaultWindow:
+        'the newest published market day, which is tomorrow from early afternoon Central European time; for the price right now pass "now" as both',
       maxDays: MAX_DAYS,
     }),
     market: choiceInput(
@@ -330,8 +338,7 @@ function readZone(
   const items = auctions.filter(has).flatMap((auction) => AUCTION_ITEMS[auction]);
   const areas = [record.eic];
   // The months are read whole, so that a day without any price still has the interval length of the days around it.
-  const months = wholeMonths(span);
-  const whole = { from: months[0]?.from ?? span.from, to: months.at(-1)?.to ?? span.to };
+  const whole = monthsAround(span);
   const { newest, second, stored } = read((db) => {
     const seriesOf = (wanted: readonly string[]) =>
       readSeries(db, { dataset: 'prices', columns: ['price'], items: wanted, areas, span: whole });
@@ -405,7 +412,7 @@ function rowsOf(
     };
   }
   const buckets = aggregate(prices, to, zone);
-  const { absent, max, mean, min, negative, start } = buckets;
+  const { absent, max, mean, min, negative, negativeSeconds, start } = buckets;
   const intervals = intervalsIn(prices, buckets);
   return {
     start,
@@ -421,6 +428,7 @@ function rowsOf(
           min: min[i],
           max: max[i],
           negative_intervals: negative[i],
+          negative_hours: isLongerThanHour(to) ? (negativeSeconds[i] as number) / HOUR : undefined,
           unreported_intervals: absent[i] || undefined,
         }),
       };

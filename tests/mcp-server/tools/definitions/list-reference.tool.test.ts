@@ -74,7 +74,7 @@ describe('a topic', () => {
     ],
     [
       'datasets',
-      19,
+      20,
       {
         id: 'hydro_storage',
         number: '16.1.D',
@@ -90,6 +90,17 @@ describe('a topic', () => {
     expect(answer.data).toMatchObject({ topic, total_rows: total });
     expect(answer.data.entries).toHaveLength(total);
     expect(answer.data.entries).toContainEqual(expect.objectContaining(entry));
+    if (topic === 'datasets') {
+      expect(answer.data.entries).toContainEqual(
+        expect.objectContaining({
+          id: 'offered_capacity',
+          number: '11.1',
+          first_period: '2014-12',
+          licence: 'platform_terms',
+          tools: ['eurogrid_get_flows'],
+        }),
+      );
+    }
     expect(answer.data).not.toHaveProperty('notice');
     expect(tools.loaded).toEqual([]);
     expect(missingFromText(answer)).toEqual([]);

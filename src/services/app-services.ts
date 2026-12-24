@@ -3,10 +3,11 @@
  * @module services/app-services
  */
 
+import { statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { DataCanvas } from '@cyanheads/mcp-ts-core/canvas';
 import type { ServerConfig } from '@/config/server-config.js';
-import { openCache } from '@/services/cache/cache-db.js';
+import { openOrReplace } from '@/services/cache/cache-db.js';
 import { type CachePaths, defaultCacheDir, prepareCacheDir } from '@/services/cache/cache-dir.js';
 import { createLoader, type Loader } from '@/services/cache/loader.js';
 import { readFile, readUnits } from '@/services/cache/reader.js';
@@ -41,10 +42,22 @@ export function createServices(config: ServerConfig, canvas: DataCanvas | undefi
     prepared ??= prepareCacheDir(config.cacheDir ?? defaultCacheDir());
     return prepared;
   };
-  let reader: DatabaseSync | undefined;
+  let reader: { db: DatabaseSync; file: number | undefined; path: string } | undefined;
+  const close = () => {
+    reader?.db.close();
+    reader = undefined;
+  };
   const db = () => {
-    reader ??= openCache(paths().db, { reader: true });
-    return reader;
+    // Someone can empty the directory while the server runs. The open file would stay the deleted one for good.
+    if (reader && !reader.db.isTransaction && reader.file !== fileNumber(reader.path)) {
+      close();
+      prepared = undefined;
+    }
+    if (!reader) {
+      const { db: path } = paths();
+      reader = { path, db: openOrReplace(path), file: fileNumber(path) };
+    }
+    return reader.db;
   };
   let registry: { index: UnitIndex; version: string } | undefined;
   const loader = createLoader({
@@ -70,10 +83,14 @@ export function createServices(config: ServerConfig, canvas: DataCanvas | undefi
     },
     async dispose() {
       await loader.dispose();
-      reader?.close();
-      reader = undefined;
+      close();
     },
   };
+}
+
+/** Tells one file at a path from another that takes its place. Undefined when there is none. */
+function fileNumber(path: string): number | undefined {
+  return statSync(path, { throwIfNoEntry: false })?.ino;
 }
 
 let current: ServiceSet | undefined;

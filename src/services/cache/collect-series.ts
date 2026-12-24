@@ -30,6 +30,8 @@ interface SeriesSpec<C extends string = string> {
   /** `name` takes the texts of `columns`, and gives a blank for a row that can't be placed. */
   item?: { columns: readonly string[]; name: (...published: string[]) => string };
   label?: string;
+  /** Keep only rows where `column` equals `value`, checked before parsing timestamps or grouping. */
+  only?: { column: string; value: string };
   /** Known only once an interval has begun: a row published earlier holds a placeholder. */
   settled?: true;
   /** Rows name two areas: the one the power leaves and the one it enters. */
@@ -87,6 +89,11 @@ const SPECS: { readonly [D in SeriesDataset]: SeriesSpec<SeriesColumn<D>> } = {
       day_ahead: { column: 'DayAheadCapacity[MW]', signedBy: 'DayAheadSchedulesDirection' },
       total: { column: 'TotalCapacity[MW]', signedBy: 'TotalSchedulesDirection' },
     },
+  },
+  offered_capacity: {
+    twoAreas: true,
+    only: { column: 'ContractType', value: 'Day-ahead' },
+    values: { offered: 'Capacity[MW]' },
   },
   imbalance_prices: {
     settled: true,
@@ -157,6 +164,7 @@ export function collectSeries(dataset: SeriesDataset, columns: string[]): Series
   const areaTypes = optional(spec.uniqueItem && 'AreaTypeCode');
   const item = spec.item?.columns.map(at) ?? [];
   const label = optional(spec.label);
+  const only = spec.only && { column: at(spec.only.column), value: spec.only.value };
   const currency = optional(spec.currency);
   const names = Object.keys(spec.values);
   const readers = Object.values(spec.values).map((source) => valueReader(source, at));
@@ -188,14 +196,15 @@ export function collectSeries(dataset: SeriesDataset, columns: string[]): Series
       group = { ...identity, ahead: new Set(), isZone, label: null, days: new Map() };
       byIdentity.set(key, group);
     }
-    // Rows come in order of time, so a name seen later is the newer one.
-    if (label !== undefined) group.label = row.text(label) || null;
+    // Rows come in order of time, so a name seen later is the newer one. A blank says nothing about it.
+    if (label !== undefined) group.label = row.text(label) || group.label;
     byBytes.set(bytes, group);
     return group;
   };
 
   return {
     add(row) {
+      if (only && row.text(only.column) !== only.value) return;
       const start = required(row.time(time));
       const updated = row.time(update) || 0;
       const group = groupOf(row);

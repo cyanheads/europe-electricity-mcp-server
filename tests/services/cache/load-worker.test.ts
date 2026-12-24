@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LoadJob } from '@/services/cache/load-file.js';
-import { createLoadWorker, type LoadWorker } from '@/services/cache/loader.js';
+import { createLoadWorker, type LoadWorker } from '@/services/cache/load-thread.js';
 import { until } from '../../helpers/clock.js';
 import { useTempDir } from '../../helpers/temp-dir.js';
 
@@ -106,6 +106,34 @@ describe('jobs', () => {
     const worker = createLoadWorker(pathToFileURL(join(dir(), 'nowhere.mjs')));
     workers.push(worker);
     expect(await worker.run(job('ok'))).toMatchObject({ kind: 'failed', cause: 'cache_error' });
+  });
+
+  it('runs queued required jobs ahead of queued optional jobs', async () => {
+    const worker = create();
+    const order: string[] = [];
+    const run = (label: string, number: number, optional = false) =>
+      worker.run(
+        () => {
+          order.push(label);
+          return job('ok', number)();
+        },
+        optional ? { optional: true } : undefined,
+      );
+    // Job 1 starts immediately; jobs 2 and 3 queue as optional, then job 4 queues as required.
+    const first = run('opt-1', 1, true);
+    const opt2 = run('opt-2', 2, true);
+    const opt3 = run('opt-3', 3, true);
+    const req4 = run('req-4', 4, false);
+    const req5 = run('req-5', 5, false);
+    expect(await Promise.all([first, opt2, opt3, req4, req5])).toEqual([
+      loaded(1),
+      loaded(2),
+      loaded(3),
+      loaded(4),
+      loaded(5),
+    ]);
+    expect(order).toEqual(['opt-1', 'req-4', 'req-5', 'opt-2', 'opt-3']);
+    expect(threads()).toBe('x');
   });
 });
 

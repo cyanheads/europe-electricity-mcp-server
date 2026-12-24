@@ -23,11 +23,12 @@ vi.mock('node:timers/promises', () => ({
 
 useFakeClock('2026-12-24T06:00:00Z');
 const MINUTE = 60_000;
-/** Files in a pass: 15 monthly datasets twice, and three single files. */
-const PASS = 33;
+/** Files in a pass: 16 monthly datasets twice, and three single files. */
+const PASS = 35;
 
 /** What each `ensure()` was asked for, and the files held at the moment. */
 let asked: string[];
+let optionalByFile: Map<string, boolean | undefined>;
 let held: number;
 let mostHeld: number;
 /** Decides what comes of a file; nothing means that it loads, and an error that its stored copy stands in for it. */
@@ -38,6 +39,7 @@ let outcome: (
 let stop: (() => Promise<void>) | undefined;
 beforeEach(() => {
   asked = [];
+  optionalByFile = new Map();
   held = 0;
   mostHeld = 0;
   outcome = () => {};
@@ -49,10 +51,12 @@ afterEach(async () => {
 
 const loader: Loader = {
   dispose: async () => {},
-  async ensure(files, { signal }) {
+  async ensure(files, { optional, signal }) {
     mostHeld = Math.max(mostHeld, ++held);
     const names = files.map(({ dataset, period }) => `${dataset} ${period}`);
-    asked.push(names.join(' + '));
+    const label = names.join(' + ');
+    asked.push(label);
+    optionalByFile.set(label, optional);
     let error: McpError | undefined;
     try {
       error = await outcome(names.join(), signal);
@@ -81,7 +85,8 @@ const start = () => {
 
 const MONTHLY = [
   ...['prices', 'load', 'load_forecast', 'wind_solar_forecast', 'generation', 'unit_generation'],
-  ...['flows', 'schedules', 'net_positions', 'imbalance_prices', 'imbalance_volumes'],
+  ...['flows', 'schedules', 'net_positions', 'offered_capacity'],
+  ...['imbalance_prices', 'imbalance_volumes'],
   ...['generation_outages', 'transmission_outages', 'transmission_asset_outages'],
   'offshore_grid_outages',
 ];
@@ -107,10 +112,13 @@ describe('a pass', () => {
     },
   );
 
-  it('takes one file at a time and releases each', async () => {
+  it('takes one file at a time and releases each, marking offered_capacity optional', async () => {
     start();
     await until(() => asked.length === PASS && held === 0);
     expect(mostHeld).toBe(1);
+    for (const [name, isOptional] of optionalByFile) {
+      expect(isOptional, name).toBe(name.startsWith('offered_capacity '));
+    }
   });
 
   it('comes again every hour', async () => {

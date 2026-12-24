@@ -3,7 +3,7 @@
  * @module tests/services/app-services.test
  */
 
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,6 +17,7 @@ import {
 } from '@/services/app-services.js';
 import { openCache } from '@/services/cache/cache-db.js';
 import { deleteFile } from '@/services/cache/evict.js';
+import { readFile } from '@/services/cache/reader.js';
 import { useFakeClock } from '../helpers/clock.js';
 import { ACCOUNT } from '../helpers/fake-platform.js';
 import { seedCache } from '../helpers/seed-cache.js';
@@ -74,6 +75,31 @@ describe('the services', () => {
       message: expect.stringContaining('EUROGRID_CACHE_DIR'),
     });
     expect(platform().requests).toEqual([]);
+  });
+
+  const LOAD = { dataset: 'load', period: '2026-07' } as const;
+  const path = () => join(dir(), 'cache-v1.db');
+
+  it('go on with a new cache when theirs is deleted', () => {
+    seedCache(path(), { files: [LOAD] });
+    const services = create(dir());
+    const before = services.db();
+    expect(readFile(before, LOAD)).toBeDefined();
+    for (const name of readdirSync(dir())) rmSync(join(dir(), name), { recursive: true });
+    expect(readFile(services.db(), LOAD)).toBeUndefined();
+    expect(before.isOpen).toBe(false);
+    expect(readdirSync(dir())).toEqual(expect.arrayContaining(['cache-v1.db', 'tmp']));
+    // What the loader stores there from now on can be read.
+    seedCache(path(), { files: [LOAD] });
+    expect(readFile(services.db(), LOAD)).toBeDefined();
+  });
+
+  it('replace a cache that cannot be read, since all it held can be downloaded again', () => {
+    writeFileSync(path(), 'something else entirely, and long enough to be taken for a header page');
+    const services = create(dir());
+    expect(readFile(services.db(), LOAD)).toBeUndefined();
+    seedCache(path(), { files: [LOAD] });
+    expect(readFile(services.db(), LOAD)).toBeDefined();
   });
 
   it('close the cache when they end, whether it was opened or not', async () => {

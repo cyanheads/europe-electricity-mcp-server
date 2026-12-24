@@ -61,7 +61,7 @@ const never = new AbortController().signal;
 const ensure = (
   loader: Loader,
   files: FileKey[],
-  opts: { budgetMs?: number; signal?: AbortSignal } = {},
+  opts: { budgetMs?: number; optional?: boolean; signal?: AbortSignal } = {},
 ) => loader.ensure(files, { budgetMs: 30_000, signal: never, ...opts });
 
 /** A result as one word for each file: `{ '2026-12': 'ready' }`, with the reason for a stale or failed one. */
@@ -148,6 +148,73 @@ describe('a call for files', () => {
     expect(platform().count('file')).toBe(4);
     open();
     expect((await result).ready).toHaveLength(6);
+  });
+
+  it('caps optional loads at one slot so required loads start immediately and drain ahead of queued optional loads', async () => {
+    const optFiles = [load('2026-01'), load('2026-02'), load('2026-03')];
+    const reqFiles = [load('2026-04'), load('2026-05'), load('2026-06'), load('2026-07')];
+    for (const file of [...optFiles, ...reqFiles]) publish(file, 1);
+
+    const gates = new Map<string, () => void>();
+    const started: string[] = [];
+    const workerOpts: { optional: boolean | undefined; period: string }[] = [];
+    const loader = create({
+      worker: {
+        dispose: async () => {},
+        run: async (job, opts) => {
+          const next = job();
+          jobs.push(next);
+          started.push(next.file.period);
+          workerOpts.push({ period: next.file.period, optional: opts?.optional });
+          const { promise, resolve } = Promise.withResolvers<void>();
+          gates.set(next.file.period, resolve);
+          await promise;
+          return loadFile(next);
+        },
+      },
+    });
+
+    // Queue 3 optional files: only 1 may occupy a slot.
+    const optionalCall = ensure(loader, optFiles, { optional: true });
+    await until(() => started.length === 1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(started).toEqual(['2026-01']);
+    expect(platform().count('file')).toBe(1);
+
+    // Queue 4 required files while 1 optional is active and 2 optional are waiting:
+    // 3 required files start immediately in the 3 free slots; the 4th waits behind active slots,
+    // NOT behind the 2 queued optional files.
+    const requiredCall = ensure(loader, reqFiles);
+    await until(() => started.length === 4);
+    expect(started.slice(1).sort()).toEqual(['2026-04', '2026-05', '2026-06']);
+    expect(platform().count('file')).toBe(4);
+
+    // Releasing the active optional file must wake the 4th required file, not opt-2.
+    gates.get('2026-01')?.();
+    await until(() => started.length === 5);
+    expect(started[4]).toBe('2026-07');
+
+    // Release the required files so the remaining optional files can drain one at a time.
+    for (const p of ['2026-04', '2026-05', '2026-06', '2026-07']) gates.get(p)?.();
+    expect((await requiredCall).ready).toHaveLength(4);
+
+    await until(() => started.length === 6);
+    expect(started[5]).toBe('2026-02');
+    // Still capped at 1 concurrent optional slot.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(started).toHaveLength(6);
+
+    gates.get('2026-02')?.();
+    await until(() => started.length === 7);
+    expect(started[6]).toBe('2026-03');
+    gates.get('2026-03')?.();
+    expect((await optionalCall).ready).toHaveLength(3);
+
+    // Worker received optional: true for optional files and undefined for required files.
+    for (const entry of workerOpts) {
+      const isOpt = ['2026-01', '2026-02', '2026-03'].includes(entry.period);
+      expect(entry.optional).toBe(isOpt ? true : undefined);
+    }
   });
 
   it('does not fail while one of its files is still loading, though another has failed', async () => {

@@ -155,6 +155,7 @@ describe('load beside its forecast', () => {
         area: 'FR',
         start: '2026-12-24T00:00:00+01:00',
         load_mw: 62000,
+        energy_mwh: 310000,
         forecast_mw: 51000,
         error_mw: 11000,
         unreported_intervals: 19,
@@ -434,6 +435,31 @@ describe('the ranges forecast for longer horizons', () => {
     // Left open, a window means up to the newest, so one that can't reach today is refused rather than cut.
     const long = await tools.call(getLoad, { ...call, from: '2025-12-01' });
     expect(long.error?.reason).toBe('window_too_long');
+  });
+
+  describe('published further ahead than the horizon is called', () => {
+    // France files weeks of the month-ahead forecast for half a year, and some areas days of the week-ahead one for 16 days.
+    const far = useTools(
+      {
+        loadRanges: [
+          range('FR', 'week_ahead', '2026-12-23T23:00Z', 45000, 60000),
+          range('FR', 'week_ahead', '2027-01-08T23:00Z', 47000, 63000),
+          range('FR', 'month_ahead', '2026-12-20T23:00Z', 40000, 70000),
+          range('FR', 'month_ahead', '2027-02-28T23:00Z', 48000, 68000),
+          range('FR', 'month_ahead', '2027-06-27T22:00Z', 34000, 53000),
+        ],
+      },
+      { now: '2026-12-24T05:00Z' },
+    );
+
+    it.each([
+      ['week_ahead', '2027-01-09', ['2026-12-24', '2027-01-09']],
+      ['month_ahead', '2027-07-04', ['2026-12-21', '2027-03-01', '2027-06-28']],
+    ])('are all in a default answer for %s', async (horizon, to, starts) => {
+      const { data } = await far.call(getLoad, { areas: ['FR'], horizon });
+      expect(data.window).toEqual({ from: '2026-12-24', to });
+      expect(data.rows.map(({ start }: { start: string }) => start.slice(0, 10))).toEqual(starts);
+    });
   });
 
   it('are absent, not zero, where nothing is published', async () => {

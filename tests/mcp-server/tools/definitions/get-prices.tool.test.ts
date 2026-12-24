@@ -558,6 +558,35 @@ describe('the auctions beside the main one', () => {
   });
 });
 
+describe('days on both sides of the change to quarter-hours', () => {
+  // Three hours below 0 on 30 September, and eight quarter-hours, two hours, on 1 October.
+  const tools = useTools(
+    {
+      series: [
+        prices('DE_LU', '2025-09-29T22:00Z', [...times(21, 50), ...times(3, -5)]),
+        prices('DE_LU', '2025-09-30T22:00Z', [...times(88, 50), ...times(8, -5)], { minutes: 15 }),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+  const window = { areas: ['DE-LU'], from: '2025-09-30', to: '2025-10-01' };
+
+  it('give the hours below 0 beside the intervals, whose length changed', async () => {
+    const answer = await tools.call(getPrices, { ...window, resolution: 'day' });
+    expect(answer.data.rows).toMatchObject([
+      { start: '2025-09-30T00:00:00+02:00', negative_intervals: 3, negative_hours: 3 },
+      { start: '2025-10-01T00:00:00+02:00', negative_intervals: 8, negative_hours: 2 },
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('leave them out of rows by the hour', async () => {
+    const { data } = await tools.call(getPrices, { ...window, resolution: 'hour' });
+    expect(data.rows.at(-1)).toMatchObject({ negative_intervals: 4 });
+    expect(data.rows.at(-1)).not.toHaveProperty('negative_hours');
+  });
+});
+
 describe('the newest market day', () => {
   const seed = {
     series: [

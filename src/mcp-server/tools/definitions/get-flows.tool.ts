@@ -3,7 +3,7 @@
  * @module mcp-server/tools/definitions/get-flows
  */
 
-import { tool, z } from '@cyanheads/mcp-ts-core';
+import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
@@ -47,10 +47,16 @@ import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
 import { type AreaWindow, isUnsettled, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic, publishedPart } from '@/services/areas/resolve.js';
+import type { EnsureResult } from '@/services/cache/loader.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
-import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import {
+  filesRead,
+  type ReadSlice,
+  withFiles,
+  withOptionalFiles,
+} from '@/services/cache/serve-call.js';
 import { roundPower } from '@/services/rounding.js';
-import { aggregate } from '@/services/series/aggregate.js';
+import { aggregate, energyOfBuckets, isLongerThanHour } from '@/services/series/aggregate.js';
 import { coverageOf, overallOutcome } from '@/services/series/coverage.js';
 import { difference, regrid, wholeMonths } from '@/services/series/side-by-side.js';
 import { eachSlice } from '@/services/series/slices.js';
@@ -73,6 +79,10 @@ import type {
 const DAY = 86_400;
 const MAX_DAYS = 366;
 const LIMIT = countLimit({ default: 100, cap: 8000 });
+const FIRST_OFFERED_PERIOD = DATASETS.offered_capacity.firstPeriod;
+const FIRST_OFFERED_EPOCH = Date.parse(`${FIRST_OFFERED_PERIOD}-01T00:00:00Z`) / 1000;
+const OFFERED_ZONE_HINT_CODES = new Set(['DE', 'NO', 'DK', 'SE']);
+const OFFERED_ITALY_HINT_CODES = new Set(['IT-NORTH', 'IT-SOUTH']);
 
 /** The series behind each basis. */
 const BASES = {
@@ -99,6 +109,26 @@ const rowSchema = z
       .describe('Export minus import. Absent where one direction is not reported.'),
     export_mw: z.number().optional().describe('Power leaving the area.'),
     import_mw: z.number().optional().describe('Power entering the area.'),
+    offered_export_mw: z
+      .number()
+      .optional()
+      .describe(
+        'Offered day-ahead transfer capacity leaving the area, for basis scheduled_day_ahead by border.',
+      ),
+    offered_import_mw: z
+      .number()
+      .optional()
+      .describe(
+        'Offered day-ahead transfer capacity entering the area, for basis scheduled_day_ahead by border.',
+      ),
+    net_mwh: z
+      .number()
+      .optional()
+      .describe(
+        'Energy of net_mw, over the intervals with both directions. This and the next two are only on day, week and month rows; the first and last end with the window.',
+      ),
+    export_mwh: z.number().optional().describe('Energy that left the area in the row.'),
+    import_mwh: z.number().optional().describe('Energy that entered the area in the row.'),
     unreported_intervals: z
       .number()
       .int()
@@ -129,6 +159,34 @@ const borderSchema = z
     hours_importing: z.number().optional().describe('Hours with a net import.'),
     peak_export: pointField('Highest net export.').optional(),
     peak_import: pointField('Highest net import, as a positive number.').optional(),
+    hours_export_compared: z
+      .number()
+      .optional()
+      .describe(
+        'Hours with both a day-ahead export schedule and a positive export offer, for basis scheduled_day_ahead.',
+      ),
+    hours_export_at_offer: z
+      .number()
+      .optional()
+      .describe('Hours in which the day-ahead export schedule equalled the positive export offer.'),
+    hours_export_above_offer: z
+      .number()
+      .optional()
+      .describe('Hours in which the day-ahead export schedule exceeded the positive export offer.'),
+    hours_import_compared: z
+      .number()
+      .optional()
+      .describe(
+        'Hours with both a day-ahead import schedule and a positive import offer, for basis scheduled_day_ahead.',
+      ),
+    hours_import_at_offer: z
+      .number()
+      .optional()
+      .describe('Hours in which the day-ahead import schedule equalled the positive import offer.'),
+    hours_import_above_offer: z
+      .number()
+      .optional()
+      .describe('Hours in which the day-ahead import schedule exceeded the positive import offer.'),
     unreported_intervals: z
       .number()
       .int()
@@ -141,7 +199,7 @@ const borderSchema = z
 export const getFlows = tool('eurogrid_get_flows', {
   title: 'eurogrid_get_flows',
   description:
-    "Get the power crossing an area's borders: exports, imports and net flow per neighbour, the newest interval, and the area's total. basis physical is where power actually flowed; the scheduled bases are what was traded, which often differs. Positive net is export from the area.",
+    "Get the power crossing an area's borders: exports, imports and net flow per neighbour, the newest interval, and the area's total. basis physical is where power actually flowed; the scheduled bases are what was traded, which often differs, and scheduled_day_ahead also returns offered day-ahead transfer capacity beside each border's schedule. Positive net is export from the area.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     area: areaInput(
@@ -153,7 +211,7 @@ export const getFlows = tool('eurogrid_get_flows', {
     basis: choiceInput(
       ['physical', 'scheduled_day_ahead', 'scheduled_total'],
       'physical',
-      'physical is metered flow. scheduled_day_ahead is trade from the day-ahead market. scheduled_total includes intraday trade.',
+      'physical is metered flow. scheduled_day_ahead is trade from the day-ahead market, with offered day-ahead transfer capacity per border where published. scheduled_total includes intraday trade.',
     ),
     ...windowInputs({
       clock: "the area's own time",
@@ -230,43 +288,52 @@ export const getFlows = tool('eurogrid_get_flows', {
       ...(positionColumn ? [{ dataset: 'net_positions', period } as const] : []),
     ]);
 
-    const { borders, choice, ensured, newestExport, published } = await withFiles(
-      ctx,
-      files,
-      async (ensured, read) => {
-        const months = await eachSlice(wholeMonths(span), ctx.signal, (month) =>
-          read((db) => {
-            const own = [record.eic];
-            return [
-              ...readSeries(db, { ...basis, areas: own, span: month }),
-              ...readSeries(db, { ...basis, partners: own, span: month }),
-            ];
+    const {
+      borders: rawBorders,
+      choice,
+      ensured,
+      newestExport,
+      published,
+    } = await withFiles(ctx, files, async (ensured, read) => {
+      const months = await eachSlice(wholeMonths(span), ctx.signal, (month) =>
+        read((db) => {
+          const own = [record.eic];
+          return [
+            ...readSeries(db, { ...basis, areas: own, span: month }),
+            ...readSeries(db, { ...basis, partners: own, span: month }),
+          ];
+        }),
+      );
+      const stored = Map.groupBy(months.flat(), (series) =>
+        series.area === record.eic ? (series.partner as Eic) : series.area,
+      );
+      const listed = [...stored.keys()].flatMap((eic) => areaByEic(eic) ?? []);
+      const choice = chooseCounterparts(record, listed, named);
+      const since = firstDayOf([...stored.values()].flat());
+      const from = filesRead([...call.searched, ensured]);
+      const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }, from));
+      return {
+        ensured,
+        choice,
+        newestExport: own.get(record.eic)?.from ?? null,
+        borders: await eachSlice(choice.partners, ctx.signal, (partner) =>
+          readBorder(area, partner, stored.get(partner.eic) ?? [], {
+            basis,
+            files: from,
+            read,
+            since,
           }),
-        );
-        const stored = Map.groupBy(months.flat(), (series) =>
-          series.area === record.eic ? (series.partner as Eic) : series.area,
-        );
-        const listed = [...stored.keys()].flatMap((eic) => areaByEic(eic) ?? []);
-        const choice = chooseCounterparts(record, listed, named);
-        const since = firstDayOf([...stored.values()].flat());
-        const from = filesRead([...call.searched, ensured]);
-        const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }, from));
-        return {
-          ensured,
-          choice,
-          newestExport: own.get(record.eic)?.from ?? null,
-          borders: await eachSlice(choice.partners, ctx.signal, (partner) =>
-            readBorder(area, partner, stored.get(partner.eic) ?? [], {
-              basis,
-              files: from,
-              read,
-              since,
-            }),
-          ),
-          published: positionColumn && readPosition(area, positionColumn, from, read),
-        };
-      },
-    );
+        ),
+        published: positionColumn && readPosition(area, positionColumn, from, read),
+      };
+    });
+
+    const includeOffered = input.basis === 'scheduled_day_ahead' && !wantsTotal;
+    const offered =
+      includeOffered && rawBorders.length > 0 && !isUnsettled(ensured)
+        ? await loadOfferedCapacity(ctx, area, rawBorders)
+        : undefined;
+    const borders = offered?.borders ?? rawBorders;
 
     const total = await sumOfBorders(borders, span, ctx.signal);
     const summaries = await eachSlice(borders, ctx.signal, (border) => borderSummary(border, zone));
@@ -303,7 +370,12 @@ export const getFlows = tool('eurogrid_get_flows', {
       entries.every(({ outcome }) => outcome === 'not_reported');
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
-      ensured: [ensured],
+      ensured: [
+        ensured,
+        ...(offered && offered.ready.length > 0
+          ? [{ absent: [], failed: [], pending: [], ready: offered.ready, [Symbol.dispose]() {} }]
+          : []),
+      ],
       coverage,
       // While a file is loading, what is absent says nothing about what is published.
       notes: shared.pending
@@ -328,6 +400,7 @@ export const getFlows = tool('eurogrid_get_flows', {
                   `No net position is published for ${record.name} in this window, so net_position adds up the borders.`,
                 ]
               : []),
+            ...(offered?.notes ?? []),
           ],
     });
 
@@ -349,6 +422,10 @@ export const getFlows = tool('eurogrid_get_flows', {
         net_mw: 'DOUBLE',
         export_mw: 'DOUBLE',
         import_mw: 'DOUBLE',
+        ...(includeOffered && {
+          offered_export_mw: 'DOUBLE',
+          offered_import_mw: 'DOUBLE',
+        }),
       },
     });
     notify(
@@ -385,12 +462,16 @@ interface Flow {
   exports: Timeline;
   imports: Timeline;
   net: Timeline;
+  offeredExports?: Timeline;
+  offeredImports?: Timeline;
 }
 
 /** One border on its own intervals, over the part of the window in which the partner exists. */
 interface Border extends Flow {
   /** When the border counts towards a total: not on days before its first value on which others have one, since the link may be new. */
   counted: Span;
+  /** The part of the window in which the partner exists and publishes the schedule dataset. */
+  existing: Span;
   /** Start of the newest interval with both directions in the files read, inside the window or not. */
   newest: number | null;
   partner: AreaRecord;
@@ -519,12 +600,112 @@ function readBorder(
   return {
     partner,
     series,
+    existing,
     exports,
     imports,
     net: difference(exports, imports),
     newest: newest.length > 0 ? Math.min(...newest) : null,
     counted: { from, to: existing.to },
   };
+}
+
+/**
+ * Loads optional day-ahead offered transfer capacity beside settled schedules, aligns each exact `(area, partner)` pair to
+ * the border's schedule grid, and returns any notes plus ready file entries for source attribution.
+ */
+async function loadOfferedCapacity(
+  ctx: Context,
+  { record, span }: AreaWindow,
+  borders: readonly Border[],
+): Promise<{ borders: readonly Border[]; notes: string[]; ready: EnsureResult['ready'] }> {
+  const months = monthsOf(span);
+  const files = months
+    .filter((period) => period >= FIRST_OFFERED_PERIOD)
+    .map((period): FileKey => ({ dataset: 'offered_capacity', period }));
+  const notes: string[] = months.some((period) => period < FIRST_OFFERED_PERIOD)
+    ? [`${DATASETS.offered_capacity.title}: the published data begins in ${FIRST_OFFERED_PERIOD}.`]
+    : [];
+  if (files.length === 0) return { borders, notes, ready: [] };
+
+  const partnerEics = borders.map(({ partner }) => partner.eic);
+  const loaded = await withOptionalFiles(ctx, files, async (ensured, read) => {
+    if (ensured.ready.length === 0) return [];
+    const readyPeriods = new Set(ensured.ready.map(({ file }) => file.period));
+    const readyMonths = wholeMonths(span).filter((month) =>
+      readyPeriods.has(new Date(month.from * 1000).toISOString().slice(0, 7)),
+    );
+    const query = { dataset: 'offered_capacity', columns: ['offered'] } as const;
+    const own = [record.eic];
+    const chunks = await eachSlice(readyMonths, ctx.signal, (month) =>
+      read((db) => [
+        ...readSeries(db, { ...query, areas: own, partners: partnerEics, span: month }),
+        ...readSeries(db, { ...query, areas: partnerEics, partners: own, span: month }),
+      ]),
+    );
+    return chunks.flat();
+  });
+
+  if ('error' in loaded) {
+    notes.push(`${DATASETS.offered_capacity.title} could not be loaded: ${loaded.error.message}`);
+    return { borders, notes, ready: [] };
+  }
+
+  const { ensured, value: series } = loaded;
+  const enriched =
+    ensured.ready.length === 0
+      ? borders
+      : borders.map((border): Border => {
+          const out = series.filter(
+            (each) => each.area === record.eic && each.partner === border.partner.eic,
+          );
+          const back = series.filter(
+            (each) => each.area === border.partner.eic && each.partner === record.eic,
+          );
+          return {
+            ...border,
+            offeredExports: regrid(toTimeline(out, border.existing), border.exports),
+            offeredImports: regrid(toTimeline(back, border.existing), border.exports),
+          };
+        });
+
+  if (ensured.pending.length > 0) {
+    const periods = ensured.pending.map(({ period }) => period).join(', ');
+    notes.push(
+      `Offered day-ahead transfer capacity (${periods}) was still loading, so offered fields are left out for those periods. Repeat the call to include them.`,
+    );
+  }
+  for (const { error, file } of ensured.failed) {
+    notes.push(
+      `${DATASETS.offered_capacity.title}, ${file.period}, could not be loaded: ${error.message}`,
+    );
+  }
+  if (ensured.absent.length > 0) {
+    if (ensured.ready.length === 0 && !isUnsettled(ensured)) {
+      notes.push(
+        'No offered day-ahead transfer capacity file is published for this window, so offered fields are left out.',
+      );
+    } else {
+      const periods = ensured.absent.map(({ period }) => period).join(', ');
+      notes.push(`No offered day-ahead transfer capacity file is published for ${periods}.`);
+    }
+  }
+  if (ensured.ready.length > 0 && !isUnsettled(ensured)) {
+    const missing = enriched.flatMap(({ existing, offeredExports, offeredImports, partner }) => {
+      if (existing.to <= FIRST_OFFERED_EPOCH) return [];
+      return hasValue(offeredExports) || hasValue(offeredImports) ? [] : [partner.code];
+    });
+    if (missing.length > 0) {
+      const hint = OFFERED_ZONE_HINT_CODES.has(record.code)
+        ? ' Pass a price zone as area.'
+        : OFFERED_ITALY_HINT_CODES.has(record.code)
+          ? ' Ask for "Italy" as area.'
+          : '';
+      notes.push(
+        `No offered day-ahead transfer capacity is published for ${missing.join(', ')} in this window.${hint}`,
+      );
+    }
+  }
+  return { borders: enriched, notes, ready: ensured.ready };
 }
 
 /** Start of the first UTC day on which any of the series has a value. */
@@ -579,11 +760,13 @@ async function sumOfBorders(
 }
 
 function borderSummary(
-  { exports, imports, net, partner }: Border,
+  { exports, imports, net, offeredExports, offeredImports, partner }: Border,
   zone: string,
 ): z.infer<typeof borderSchema> {
   const [out, back, both] = [statsOf(exports), statsOf(imports), statsOf(net)];
   const reversed = statsOf({ ...net, value: net.value.map((value) => -value) });
+  const exportOffer = offerComparison(exports, offeredExports);
+  const importOffer = offerComparison(imports, offeredImports);
   const absent = net.value.length - (both?.intervals ?? 0);
   return {
     code: partner.code,
@@ -598,8 +781,46 @@ function borderSummary(
         ...(both.max.value > 0 && { peak_export: point(both.max, zone, roundPower) }),
         ...(reversed.max.value > 0 && { peak_import: point(reversed.max, zone, roundPower) }),
       }),
+    ...(exportOffer && {
+      hours_export_compared: exportOffer.compared,
+      hours_export_at_offer: exportOffer.at,
+      hours_export_above_offer: exportOffer.above,
+    }),
+    ...(importOffer && {
+      hours_import_compared: importOffer.compared,
+      hours_import_at_offer: importOffer.at,
+      hours_import_above_offer: importOffer.above,
+    }),
     ...(absent > 0 && { unreported_intervals: absent }),
     newest: newestOf(net, zone),
+  };
+}
+
+/**
+ * Duration-weighted comparison of a direction's schedule against its positive offered transfer capacity, using unrounded
+ * published/regridded values. Returns undefined when no interval has both a schedule and an offer above 0.
+ */
+function offerComparison(
+  schedule: Timeline,
+  offered: Timeline | undefined,
+): { above: number; at: number; compared: number } | undefined {
+  if (!offered) return;
+  let comparedMinutes = 0;
+  let atMinutes = 0;
+  let aboveMinutes = 0;
+  for (const [i, mw] of schedule.value.entries()) {
+    const offer = offered.value[i] as number;
+    if (Number.isNaN(mw) || !(offer > 0)) continue;
+    const minutes = schedule.minutes[i] as number;
+    comparedMinutes += minutes;
+    if (mw === offer) atMinutes += minutes;
+    else if (mw > offer) aboveMinutes += minutes;
+  }
+  if (comparedMinutes === 0) return;
+  return {
+    compared: comparedMinutes / 60,
+    at: atMinutes / 60,
+    above: aboveMinutes / 60,
   };
 }
 
@@ -618,6 +839,11 @@ function newestOf(net: Timeline, zone: string): z.infer<typeof newestSchema> | u
   };
 }
 
+/** Whether `timeline` has at least one published value. */
+function hasValue(timeline: Timeline | undefined): boolean {
+  return timeline?.value.some((one) => !Number.isNaN(one)) ?? false;
+}
+
 /** What makes a border's figures or the total incomplete. `entries` has the coverage of each border. */
 function borderNotes(
   borders: readonly Border[],
@@ -625,7 +851,6 @@ function borderNotes(
   entries: readonly CoverageEntry[],
   { hasPosition, zone }: { hasPosition: boolean; zone: string },
 ): string[] {
-  const hasValue = ({ value }: Timeline) => value.some((one) => !Number.isNaN(one));
   const oneWay = borders.flatMap(({ exports, imports, partner }) => {
     if (hasValue(exports) === hasValue(imports)) return [];
     return `${partner.code} (${hasValue(exports) ? 'exports' : 'imports'} only)`;
@@ -677,9 +902,18 @@ function borderNotes(
 
 /** The rows of one border, or of the total. */
 function flowRows(counterpart: string, flow: Flow, to: Resolution, zone: string): RowSource<Row> {
-  const { absent, mean: net, start } = aggregate(flow.net, to, zone);
-  const { mean: exports } = aggregate(flow.exports, to, zone);
-  const { mean: imports } = aggregate(flow.imports, to, zone);
+  const both = aggregate(flow.net, to, zone);
+  const out = aggregate(flow.exports, to, zone);
+  const back = aggregate(flow.imports, to, zone);
+  const offeredOut = flow.offeredExports && aggregate(flow.offeredExports, to, zone).mean;
+  const offeredBack = flow.offeredImports && aggregate(flow.offeredImports, to, zone).mean;
+  const { absent, mean: net, start } = both;
+  const { mean: exports } = out;
+  const { mean: imports } = back;
+  const [netMwh, exportMwh, importMwh] = isLongerThanHour(to)
+    ? [both, out, back].map(energyOfBuckets)
+    : [];
+  const energy = (mwh: Float64Array | undefined, i: number) => roundPower(mwh?.[i] ?? Number.NaN);
   const isPublished = to === 'native' && counterpart !== 'total';
   const mean = (values: Float64Array, i: number) => {
     const value = values[i] as number;
@@ -695,6 +929,11 @@ function flowRows(counterpart: string, flow: Flow, to: Resolution, zone: string)
         net_mw: roundPower(net[i] as number),
         export_mw: mean(exports, i),
         import_mw: mean(imports, i),
+        offered_export_mw: offeredOut && mean(offeredOut, i),
+        offered_import_mw: offeredBack && mean(offeredBack, i),
+        net_mwh: energy(netMwh, i),
+        export_mwh: energy(exportMwh, i),
+        import_mwh: energy(importMwh, i),
         unreported_intervals: Number.isNaN(net[i]) ? undefined : absent[i] || undefined,
       }),
     }),

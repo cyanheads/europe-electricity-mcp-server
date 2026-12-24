@@ -44,10 +44,41 @@ class FileEvicted extends McpError {
  * every read goes through `read`. `use` runs a second time when another process evicted a file in between, so it must only
  * read and return.
  */
-export async function withFiles<T>(
+export function withFiles<T>(
   ctx: Context,
   files: readonly FileKey[],
   use: (ensured: EnsureResult, read: ReadSlice) => Promise<T> | T,
+): Promise<T> {
+  return runWithFiles(ctx, files, use, false);
+}
+
+/**
+ * Loads optional side-data `files` behind required work using the remaining call budget, holds them while `use` reads, and
+ * catches operational `McpError`s into `{ error }`. Caller cancellation and programmer errors still throw.
+ */
+export async function withOptionalFiles<T>(
+  ctx: Context,
+  files: readonly FileKey[],
+  use: (ensured: EnsureResult, read: ReadSlice) => Promise<T> | T,
+): Promise<{ ensured: EnsureResult; value: T } | { error: McpError }> {
+  try {
+    return await runWithFiles(
+      ctx,
+      files,
+      async (ensured, read) => ({ ensured, value: await use(ensured, read) }),
+      true,
+    );
+  } catch (error) {
+    if (ctx.signal.aborted || !(error instanceof McpError)) throw error;
+    return { error };
+  }
+}
+
+async function runWithFiles<T>(
+  ctx: Context,
+  files: readonly FileKey[],
+  use: (ensured: EnsureResult, read: ReadSlice) => Promise<T> | T,
+  optional: boolean,
 ): Promise<T> {
   const attempt = async () => {
     const { db, loader } = getServices();
@@ -55,6 +86,7 @@ export async function withFiles<T>(
     using ensured = await loader.ensure(files, {
       signal: ctx.signal,
       budgetMs: Math.max(0, CALL_BUDGET_MS - spentMs),
+      ...(optional && { optional: true }),
     });
     const read: ReadSlice = (slice) =>
       inReadTransaction(db(), () => {

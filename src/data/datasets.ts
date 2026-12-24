@@ -128,7 +128,7 @@ export const DATASETS: Readonly<Record<DatasetId, DatasetInfo>> = {
     span: 'month',
     firstPeriod: '2014-12',
     licence: 'platform_terms',
-    due: 'Five days after delivery.',
+    due: 'Up to five days after delivery; within hours in some areas.',
     tools: ['eurogrid_get_unit_generation'],
   },
   flows: {
@@ -163,6 +163,17 @@ export const DATASETS: Readonly<Record<DatasetId, DatasetInfo>> = {
     licence: 'platform_terms',
     due: 'Day-ahead net positions by 20:00 Brussels time on the day before; total net positions about 3 hours after the interval ends.',
     tools: ['eurogrid_get_flows', 'eurogrid_get_price_drivers'],
+  },
+  offered_capacity: {
+    id: 'offered_capacity',
+    title: 'Offered day-ahead transfer capacity',
+    number: '11.1',
+    folderTitle: 'OfferedTransferCapacitiesImplicit',
+    span: 'month',
+    firstPeriod: '2014-12',
+    licence: 'platform_terms',
+    due: 'No fixed time; day-ahead offers are published ahead of delivery.',
+    tools: ['eurogrid_get_flows'],
   },
   generation_outages: {
     id: 'generation_outages',

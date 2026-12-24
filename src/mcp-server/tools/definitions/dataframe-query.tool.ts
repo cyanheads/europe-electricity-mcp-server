@@ -28,7 +28,7 @@ export const dataframeQuery = withCanvas(
         .min(1)
         .max(20_000, 'At most 20,000 characters.')
         .describe(
-          'The SELECT. start_utc and, in an outage table, end_utc are TIMESTAMPs in UTC; start_local is text with the offset, so left(start_local, 10) is the local date. A value that was not published is NULL. Rows are intervals, except in an outage table, where each is a notice. Join interval tables of the same resolution on start_utc and the key columns both have (area, counterpart or code, and fuel or auction): eurogrid_dataframe_describe lists them.',
+          'The SELECT. start_utc and, in an outage table, end_utc are TIMESTAMPs in UTC; start_local is text with the offset, so left(start_local, 10) is the local date and substr(start_local, 12, 2) the local hour. A value that was not published is NULL. Rows are intervals, except in an outage table, where each is a notice. Join interval tables of the same resolution on start_utc and the key columns both have (area, counterpart or code, and fuel or auction): eurogrid_dataframe_describe lists them.',
         ),
       register_as: tableInput(
         'Keep the result as a new table under this name, of the form df_XXXXX_XXXXX with letters or digits for X.',
@@ -49,7 +49,9 @@ export const dataframeQuery = withCanvas(
       expires_at: z
         .string()
         .optional()
-        .describe('When the new table is dropped; each use renews it.'),
+        .describe(
+          'When the new table is dropped. Each use puts that off, but all staged tables go together some days after the first was made, 7 by default.',
+        ),
     }),
     enrichment: noticeFields,
     enrichmentTrailer: noticeTrailer,

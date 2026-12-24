@@ -107,7 +107,7 @@ type Total = z.infer<typeof totalSchema>;
 export const getInstalledCapacity = tool('eurogrid_get_installed_capacity', {
   title: 'eurogrid_get_installed_capacity',
   description:
-    'Get installed generating capacity: by fuel per country and year, with the change between years, or by unit, listing plants and units of 100 MW or more with codes, fuel, capacity, location and status. Use by unit to find the exact name or code of a plant.',
+    'Get installed generating capacity: by fuel per country and year, with the change between years, or by unit, listing plants and units with codes, fuel, capacity, location and status. Use by unit to find the exact name or code of a plant. The units listed are larger ones, as a rule from 100 MW, so take what a country has of a fuel by fuel.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     by: choiceInput(
@@ -235,6 +235,9 @@ function byFuel(
   const absent = new Map<number, string[]>();
   /** Areas that list other fuels in a year, but none of those asked for. */
   const without = new Map<number, string[]>();
+  /** One note for each area and year that lists fewer fuels than the year before. */
+  const shorter: string[] = [];
+  let isShort = false;
   for (const [i, year] of years.entries()) {
     for (const eic of areas) {
       const code = codeOf(eic);
@@ -251,10 +254,19 @@ function byFuel(
           other === years[i - 1] ? [[fuel, mw]] : [],
         ),
       );
-      const wanted = inYear
-        .filter(({ fuel }) => asked.fuels?.includes(fuel) ?? true)
+      const isAsked = ({ fuel }: CapacityRow) => asked.fuels?.includes(fuel) ?? true;
+      const wanted = inYear.filter(isAsked).sort((a, b) => fuelRank(a.fuel) - fuelRank(b.fuel));
+      const gone = published
+        .filter((row) => row.year === year - 1 && (row.mw ?? 0) > 0 && isAsked(row))
+        .filter(({ fuel }) => !inYear.some((row) => row.fuel === fuel))
         .sort((a, b) => fuelRank(a.fuel) - fuelRank(b.fuel));
+      if (gone.length > 0) isShort = true;
       if (wanted.length === 0) without.set(year, [...(without.get(year) ?? []), code]);
+      else if (gone.length > 0) {
+        shorter.push(
+          `${code} has no figure for ${year} for ${gone.map(({ fuel }) => fuel).join(', ')}, which came to ${sumOf(gone.map(({ mw }) => mw ?? 0))} MW in ${year - 1}. The platform doesn't say whether that capacity is gone or not filed, so the total for ${year} can be too low.`,
+        );
+      }
       for (const { fuel, mw } of wanted) {
         const earlier = before.get(fuel) ?? null;
         rows.push({
@@ -281,6 +293,7 @@ function byFuel(
       ([year, codes]) =>
         `No ${asked.fuels?.join(' or ')} is published for ${year}, though other fuels are: ${codes.join(', ')}.`,
     ),
+    ...shorter,
   ];
   return {
     notes,
@@ -288,6 +301,7 @@ function byFuel(
     totals,
     outcome: capacityOutcome(years, absent, areas.length, {
       hasAny: capacity.length > 0,
+      isShort,
       thisYear,
     }),
     nothing:
@@ -303,9 +317,9 @@ function capacityOutcome(
   years: readonly number[],
   absent: ReadonlyMap<number, string[]>,
   areas: number,
-  { hasAny, thisYear }: { hasAny: boolean; thisYear: number },
+  { hasAny, isShort, thisYear }: { hasAny: boolean; isShort: boolean; thisYear: number },
 ): Outcome {
-  if (absent.size === 0) return 'complete';
+  if (absent.size === 0) return isShort ? 'partial' : 'complete';
   if (years.some((year) => (absent.get(year)?.length ?? 0) < areas)) return 'partial';
   if (!hasAny || years.every((year) => year < FIRST_YEAR)) return 'not_reported';
   return years.every((year) => year > thisYear) ? 'not_yet_published' : 'missing_upstream';

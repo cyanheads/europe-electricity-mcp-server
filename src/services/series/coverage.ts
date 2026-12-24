@@ -120,10 +120,11 @@ function gapsOf(
   return gaps;
 }
 
-/** Length of the newest interval with a value. The window can cut its last interval short, so the one before stands in. */
+/** Length of the newest interval with a value. Uses the unclipped published length when available. */
 function newestLength(t: Timeline): number | null {
   const last = t.value.findLastIndex((value) => !Number.isNaN(value));
   if (last < 0) return null;
+  if (t.publishedMinutes) return t.publishedMinutes[last] ?? null;
   const isCutOff = last === t.value.length - 1 && !Number.isNaN(t.value[last - 1] ?? Number.NaN);
   return t.minutes[isCutOff ? last - 1 : last] ?? null;
 }
