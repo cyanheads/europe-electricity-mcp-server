@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "europe-electricity-mcp-server",
+  "version": "0.1.0",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/europe-electricity-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/europe-electricity-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "entso-e",
+    "electricity",
+    "energy",
+    "electricity-prices",
+    "power-grid",
+    "europe",
+    "energy-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ]
+}

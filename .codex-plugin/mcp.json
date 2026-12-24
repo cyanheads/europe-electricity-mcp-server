@@ -1,0 +1,16 @@
+{
+  "europe-electricity-mcp-server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@cyanheads/europe-electricity-mcp-server"
+    ],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    },
+    "env_vars": [
+      "ENTSOE_EMAIL",
+      "ENTSOE_PASSWORD"
+    ]
+  }
+}

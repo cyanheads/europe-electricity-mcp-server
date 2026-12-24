@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "europe-electricity-mcp-server",
+  "version": "0.1.0",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/europe-electricity-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/europe-electricity-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "entso-e",
+    "electricity",
+    "energy",
+    "electricity-prices",
+    "power-grid",
+    "europe",
+    "energy-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ],
+  "userConfig": {
+    "ENTSOE_EMAIL": {
+      "type": "string",
+      "title": "Transparency Platform email",
+      "description": "Email of a free ENTSO-E Transparency Platform account.",
+      "sensitive": false,
+      "required": true
+    },
+    "ENTSOE_PASSWORD": {
+      "type": "string",
+      "title": "Transparency Platform password",
+      "description": "Password of that Transparency Platform account. ENTSO-E requires a new one every 183 days.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "europe-electricity-mcp-server": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cyanheads/europe-electricity-mcp-server"
+      ],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "ENTSOE_EMAIL": "${user_config.ENTSOE_EMAIL}",
+        "ENTSOE_PASSWORD": "${user_config.ENTSOE_PASSWORD}"
+      }
+    }
+  }
+}

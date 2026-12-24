@@ -1,0 +1,42 @@
+{
+  "name": "europe-electricity-mcp-server",
+  "version": "0.1.0",
+  "description": "Query ENTSO-E data on European electricity prices, generation, load, flows, and outages via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/europe-electricity-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/europe-electricity-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "entso-e",
+    "electricity",
+    "energy",
+    "electricity-prices",
+    "power-grid",
+    "europe",
+    "energy-data",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "europe-electricity-mcp-server",
+    "shortDescription": "Query ENTSO-E data on European electricity through MCP.",
+    "longDescription": "Read-only access to the ENTSO-E Transparency Platform: day-ahead and intraday electricity prices, generation by fuel and by plant, load and its forecasts, cross-border flows, outages, imbalance prices, installed capacity and hydro storage for Europe's bidding zones. Needs a free Transparency Platform account.",
+    "developerName": "cyanheads",
+    "category": "energy",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.com/cyanheads/europe-electricity-mcp-server#readme",
+    "defaultPrompt": []
+  }
+}
