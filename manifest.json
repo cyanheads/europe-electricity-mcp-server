@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "europe-electricity-mcp-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Look up European electricity prices, generation, demand, cross-border flows, and power plant outages from ENTSO-E via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
