@@ -29,6 +29,41 @@
           "isSecret": true
         },
         {
+          "name": "EUROGRID_CACHE_DIR",
+          "description": "Absolute path of the directory for downloaded data; a leading ~/ is expanded. Default: the operating system's cache directory.",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "EUROGRID_CACHE_MAX_MB",
+          "description": "Size in MB above which the data used longest ago is deleted, at least 512.",
+          "format": "number",
+          "isRequired": false,
+          "default": "2048"
+        },
+        {
+          "name": "EUROGRID_CLAMP_LIMITS",
+          "description": "true lowers a limit above a tool's cap to the cap and says so. false rejects the call.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "EUROGRID_DATAFRAME_DROP_ENABLED",
+          "description": "true adds eurogrid_dataframe_drop, which deletes a staged table before it expires.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Engine for SQL over staged tables: 'duckdb', or 'none' to turn staging and the dataframe tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -59,6 +94,41 @@
           "format": "string",
           "isRequired": true,
           "isSecret": true
+        },
+        {
+          "name": "EUROGRID_CACHE_DIR",
+          "description": "Absolute path of the directory for downloaded data; a leading ~/ is expanded. Default: the operating system's cache directory.",
+          "format": "filepath",
+          "isRequired": false
+        },
+        {
+          "name": "EUROGRID_CACHE_MAX_MB",
+          "description": "Size in MB above which the data used longest ago is deleted, at least 512.",
+          "format": "number",
+          "isRequired": false,
+          "default": "2048"
+        },
+        {
+          "name": "EUROGRID_CLAMP_LIMITS",
+          "description": "true lowers a limit above a tool's cap to the cap and says so. false rejects the call.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "EUROGRID_DATAFRAME_DROP_ENABLED",
+          "description": "true adds eurogrid_dataframe_drop, which deletes a staged table before it expires.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Engine for SQL over staged tables: 'duckdb', or 'none' to turn staging and the dataframe tools off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
         },
         {
           "name": "MCP_TRANSPORT_TYPE",

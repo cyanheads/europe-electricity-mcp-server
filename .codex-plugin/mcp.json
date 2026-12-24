@@ -10,7 +10,12 @@
     },
     "env_vars": [
       "ENTSOE_EMAIL",
-      "ENTSOE_PASSWORD"
+      "ENTSOE_PASSWORD",
+      "EUROGRID_CACHE_DIR",
+      "EUROGRID_CACHE_MAX_MB",
+      "EUROGRID_CLAMP_LIMITS",
+      "EUROGRID_DATAFRAME_DROP_ENABLED",
+      "CANVAS_PROVIDER_TYPE"
     ]
   }
 }

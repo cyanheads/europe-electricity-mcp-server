@@ -1,0 +1,23 @@
+{
+  "source": [
+    "2025_AggregatedFillingRateOfWaterReservoirsAndHydroStoragePlants_16.1.D_r3",
+    "2026_AggregatedFillingRateOfWaterReservoirsAndHydroStoragePlants_16.1.D_r3"
+  ],
+  "common": {},
+  "items": [
+    { "area": "NO", "year": 2025, "week": 50, "mwh": 64509330 },
+    { "area": "NO", "year": 2025, "week": 51, "mwh": 64931039 },
+    { "area": "NO1", "year": 2025, "week": 51, "mwh": 4539271 },
+    { "area": "NO2", "year": 2025, "week": 51, "mwh": 23042018 },
+    { "area": "NO3", "year": 2025, "week": 51, "mwh": 6835896 },
+    { "area": "NO4", "year": 2025, "week": 51, "mwh": 17893826 },
+    { "area": "NO5", "year": 2025, "week": 51, "mwh": 12620028 },
+    { "area": "NO", "year": 2026, "week": 50, "mwh": 52260228 },
+    { "area": "NO", "year": 2026, "week": 51, "mwh": 50872845 },
+    { "area": "NO1", "year": 2026, "week": 51, "mwh": 3506181 },
+    { "area": "NO2", "year": 2026, "week": 51, "mwh": 15142053 },
+    { "area": "NO3", "year": 2026, "week": 51, "mwh": 5200738 },
+    { "area": "NO4", "year": 2026, "week": 51, "mwh": 17830394 },
+    { "area": "NO5", "year": 2026, "week": 51, "mwh": 9193479 }
+  ]
+}

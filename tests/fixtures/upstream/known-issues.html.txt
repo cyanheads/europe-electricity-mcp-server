@@ -1,0 +1,30 @@
+<h2 style="color: #172b4d; font-size: 20px;">Open issues (2)</h2>
+<div id="issue-9480270" style="background-color: #ffffff; border-radius: 8px; border: 1px solid #e1e5ea; padding: 14px 16px;">
+<div style="color: #52606d; font-size: 13px; font-weight: bold;">
+<a href="#issue-9480270" title="Link to this issue" style="text-decoration: none;">🔗</a> <span title="Priority: Normal" style="color: #f9c80e; font-size: 13px; line-height: 1;">⬤</span> | Issue ID: 9480270   <span style="display: inline-block; padding: 2px 8px; background: #dfe3e8; color: #42526e; border-radius: 6px; font-size: 11px; font-weight: bold;">Missing data</span>
+</div>
+<div style="font-size: 15px; font-weight: bold; color: #173b69; padding-top: 6px;">Missing Day-ahead Prices [12.1.D] for multiple bidding zones starting from 20/11/2026</div>
+<details><zd-html-block><summary style="padding-top: 8px; cursor: pointer; color: #3975b7; font-size: 12px; font-weight: bold;">Show details</summary></zd-html-block><div style="border-top: 1px solid #edf0f2; padding-top: 14px;">
+<div style="color: #52606d; line-height: 1.6;"><div class="zd-comment" dir="auto">The publications of Day-ahead Prices [12.1.D] are currently missing for several bidding zones from 20/11/2026. The affected data provider(s) have been contacted to investigate.<br><span style="opacity: 1;"><a href="https://transparencyplatform.zendesk.com/hc/article_attachments/53852382159377" target="_blank" rel="noopener noreferrer"><img style="aspect-ratio: 700/526; width: 503px;" src="https://transparencyplatform.zendesk.com/hc/article_attachments/53852382159377"></a></span><br> <br>
+</div></div>
+<hr style="border-bottom-width: 0; border-left-width: 0; border-right-width: 0; border-top: 1px solid #edf0f2;">
+<p style="color: #7b8794; font-size: 12px;"><strong>Reported:</strong> 19/11/2026   |   <strong>Last updated:</strong> 20/11/2026   |   <strong>Reported</strong> 64 times</p>
+</div></details>
+</div>
+<div style="height: 8px;"></div>
+<div id="issue-9483010" style="background-color: #ffffff; border-radius: 8px; border: 1px solid #e1e5ea; padding: 14px 16px;">
+<div style="color: #52606d; font-size: 13px; font-weight: bold;">
+<a href="#issue-9483010" title="Link to this issue" style="text-decoration: none;">🔗</a> <span title="Priority: Normal" style="color: #f9c80e; font-size: 13px; line-height: 1;">⬤</span> | Issue ID: 9483010   <span style="display: inline-block; padding: 2px 8px; background: #dfe3e8; color: #42526e; border-radius: 6px; font-size: 11px; font-weight: bold;">Incorrect data</span>
+</div>
+<div style="font-size: 15px; font-weight: bold; color: #173b69; padding-top: 6px;">Generation &lt; 100&nbsp;MW &amp; &quot;other&quot; units</div>
+<details><zd-html-block><summary style="padding-top: 8px; cursor: pointer; color: #3975b7; font-size: 12px; font-weight: bold;">Show details</summary></zd-html-block><div style="border-top: 1px solid #edf0f2; padding-top: 14px;">
+<div style="color: #52606d; line-height: 1.6;"><div class="zd-comment" dir="auto">First line &#8212; na&#xEF;ve<!-- note --><br>Second line
+</div></div>
+<hr style="border-bottom-width: 0; border-left-width: 0; border-right-width: 0; border-top: 1px solid #edf0f2;">
+<p style="color: #7b8794; font-size: 12px;"><strong>Reported:</strong> 01/12/2026   |   <strong>Last updated:</strong> 21/12/2026   |   <strong>Reported</strong> 27 times</p>
+</div></details>
+</div>
+<div style="height: 20px;"></div>
+<h2 style="color: #172b4d; font-size: 20px;">Resolved issues (0)</h2>
+
+<zd-html-block><!-- known-issues:end --></zd-html-block>

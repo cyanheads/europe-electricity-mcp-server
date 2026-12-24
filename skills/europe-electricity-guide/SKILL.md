@@ -1,0 +1,91 @@
+---
+name: europe-electricity-guide
+description: Answer questions about European power markets with the eurogrid_* tools without mixing areas, clocks or meanings. Covers which area "Germany" or "Norway" stands for in each tool, what a gap, an empty outage search or a provisional price proves, traded versus physical flows, setting outages against plant output, and SQL over staged tables. Use when an answer takes more than one eurogrid_* call, before calling a value missing or a cause proven, or before writing SQL.
+license: Apache-2.0
+metadata:
+  author: cyanheads
+  version: "1.0"
+---
+
+## Scope
+
+What Europe's grid operators and power exchanges publish on the ENTSO-E Transparency Platform, mostly from 2014 on: wholesale prices, load, generation, forecasts, border flows, outages, imbalance prices, capacity, plant output and reservoir levels.
+
+Not here: retail prices, futures, fuel and carbon prices, weather, capacity auctions, balancing bids, and Great Britain after the first half of 2021. For weather behind wind and solar output, or fuel prices behind a power price, use another source and say so.
+
+## Identifiers
+
+| Identifier | Comes from | Goes to |
+|:---|:---|:---|
+| Area code (`DE_LU`, `NO2`, `FR`) or name | `areas` in any answer; eurogrid_list_reference, topic areas | every area and counterpart input. Any spelling works |
+| Unit code (`17W100P100P03639`) | eurogrid_get_installed_capacity by unit; `asset_code` on outage rows; `ambiguous` in unit output | eurogrid_get_unit_generation, and `asset` in eurogrid_search_outages |
+| Table name (`df_XXXXX_XXXXX`) | `staged.table` on a call with staging, `registered_as` on a query | the eurogrid_dataframe_* tools. Keep every name you are given: a shared server doesn't list them |
+
+A plant's name can fit several plants. The answer then lists them under `ambiguous` with places and codes and has no rows for that name: choose by place or fuel, and call again with the code.
+
+## Gates
+
+### Before comparing two answers
+
+- **Check `areas` in both.** One name means different areas in different tools. "Germany" is the price zone DE_LU, Luxembourg included, for prices, price drivers, outages and plants, but the country DE for load, generation, flows and capacity by fuel. To set generation beside a price, ask for "DE-LU" in both.
+- **Norway, Sweden, Denmark and Italy have no national price.** Give the zones, or say how you averaged them. A plain mean over zones isn't what the country paid.
+- **Match the clocks.** Price tools run on the market day, midnight Central European time in nearly every zone. The others use the area's own time, so a Portuguese, Finnish or Greek day covers other hours in each. Compare by the offset in `start`, or join on `start_utc`.
+- **Match the resolution.** Coupled day-ahead prices went from 60 to 15 minutes on 1 October 2025. Counts of intervals before and after don't compare; hours do.
+
+### Before calling something missing, zero or finished
+
+- **Read `coverage`, not the empty space.** `not_yet_published` is early, `missing_upstream` is a hole in the platform's data, and `not_reported` means the area doesn't publish it. None of them is zero. `may_explain` names a problem the platform has announced for that gap.
+- **"Now" has a delay.** `newest` says where the data ends: one to three hours behind for load, generation and flows, five days for plant output, weeks or months for imbalance prices in some areas.
+- **An empty outage search proves little.** Only changes of 100 MW or more are filed, some areas file almost nothing, and operators abbreviate names. Search once by area and fuel without `asset` before saying a plant was available. Its output is the better test.
+- **`provisional` imbalance prices can still change.** Quote them with their status.
+
+### Before stating a number
+
+- **Negative or extreme prices come from `summary` or native rows.** An hourly mean can hide a negative quarter-hour.
+- **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap.
+- **A filter changes what totals mean.** With `text` or `asset`, a unit's whole loss counts even when another notice covers the same hours. Say "attributed by the operator to", not "lost because of".
+- **Shares are of the fuels an area reports,** which can leave out small rooftop solar and other output the operator doesn't see. Storage charging is `consumption`, never subtracted from output.
+- **Physical flow is not trade.** Power crosses borders that nobody traded over. Use the physical basis for what the cables carried, a scheduled basis for what the market did, and never add the two.
+- **The system volume belongs to the whole country.** Italian zones all show Italy's: count it once.
+- **Reservoir levels have no percentage.** Compare with the same week of other years, which each row carries.
+
+### Before naming a cause
+
+No dataset states why a price was what it was. eurogrid_get_price_drivers shows what differed from comparable days. Write "with", "while" and "at the same time as", and look for what speaks against the obvious cause: did neighbouring zones move alike (then it isn't local), was the plant already out the week before, was the cable out in the hours that matter?
+
+## Workflows
+
+**Why was a price high or low on a day?**
+1. eurogrid_get_price_drivers for the zone and day, with outages included. Compare `conditions` for the dearest or cheapest hours with `usual`.
+2. `neighbours` with many intervals at the same price share the market's condition. Move to the zone where the price separates.
+3. eurogrid_get_flows on the scheduled day-ahead basis for that zone: were imports at their usual level?
+4. eurogrid_search_outages for the zone, and with kind transmission for its borders, at the hour in question.
+
+**Did an outage matter?** Take start, end and lowest value from the notice, with segments: much of a long notice is often partial. Then read prices in the zones at both ends, or the plant's own output, for the same hours and for the days before and after.
+
+**A plant's notices against its output.** Output below the available capacity is a choice of the operator or the market; output above it means that the notice was late or replaced, so look at its versions. `registered` lists the capacities in force: use the one of that time.
+
+**Capacity factor of a fuel.** `output_mwh` for the period, divided by installed megawatts times hours. Capacity by fuel is the state on 1 January, so a year of fast solar growth looks too good against its own January.
+
+### SQL over staged tables
+
+Set `stage` on the data tools, with `limit` 0 when only the table is needed, then call eurogrid_dataframe_describe with the returned table name for its columns, then eurogrid_dataframe_query. Rows are at published resolution. Tables last 24 hours from their last use and can be joined with each other. No table is made while files are still loading: repeat the call first.
+
+- `start_utc` is the key to join on, together with the area, counterpart or unit code, and one fuel or auction. Tables of 15 and 60 minutes need the finer one averaged first: `date_trunc('hour', start_utc)`.
+- `left(start_local, 10)` is the local date. On the days the clocks change a date has 23 or 25 hours.
+- Flow tables have `counterpart` and no `area`: the area is the one you asked for.
+- Outage tables hold one row a notice, so summing them counts overlaps twice.
+
+Average daily spread between the eight dearest and eight cheapest quarter-hours:
+
+```sql
+with ranked as (
+  select area, left(start_local, 10) as day, price,
+    row_number() over (partition by area, left(start_local, 10) order by price desc) as dearest,
+    row_number() over (partition by area, left(start_local, 10) order by price) as cheapest
+  from df_XXXXX_XXXXX where price is not null)
+select area, avg(spread) as mean_spread, count(*) as days
+from (select area, day, avg(price) filter (where dearest <= 8) - avg(price) filter (where cheapest <= 8) as spread
+  from ranked group by area, day)
+group by area
+```

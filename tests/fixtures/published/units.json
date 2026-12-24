@@ -1,0 +1,358 @@
+{
+  "source": ["ProductionAndGenerationUnits_r3.1"],
+  "common": { "status": "COMMISSIONED" },
+  "items": [
+    {
+      "unitCode": "11WD7BERG1S--A-X",
+      "plantCode": "11WD7BERG1S--KWB",
+      "unitName": "BERGKAMEN_A",
+      "plantName": "Bergkamen",
+      "area": "10Y1001A1001A82H",
+      "unitMw": 717,
+      "plantMw": 717,
+      "validFrom": 1262304000
+    },
+    {
+      "unitCode": "17W100P100P0092E",
+      "plantCode": "17W100P100P01776",
+      "unitName": "BLAYAIS 1",
+      "plantName": "BLAYAIS 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0093C",
+      "plantCode": "17W100P100P01784",
+      "unitName": "BLAYAIS 2",
+      "plantName": "BLAYAIS 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0094A",
+      "plantCode": "17W100P100P01792",
+      "unitName": "BLAYAIS 3",
+      "plantName": "BLAYAIS 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P00958",
+      "plantCode": "17W100P100P0180H",
+      "unitName": "BLAYAIS 4",
+      "plantName": "BLAYAIS 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P00966",
+      "plantCode": "17W100P100P0181F",
+      "unitName": "BUGEY 2",
+      "plantName": "BUGEY 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P00974",
+      "plantCode": "17W100P100P0182D",
+      "unitName": "BUGEY 3",
+      "plantName": "BUGEY 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P00982",
+      "plantCode": "17W100P100P0183B",
+      "unitName": "BUGEY 4",
+      "plantName": "BUGEY 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 880,
+      "plantMw": 880,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P01004",
+      "plantCode": "17W100P100P01849",
+      "unitName": "BUGEY 5",
+      "plantName": "BUGEY 5",
+      "area": "10YFR-RTE------C",
+      "unitMw": 880,
+      "plantMw": 880,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P01012",
+      "plantCode": "17W100P100P01873",
+      "unitName": "CATTENOM 1",
+      "plantName": "CATTENOM 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1300,
+      "plantMw": 1300,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0103Z",
+      "plantCode": "17W100P100P01881",
+      "unitName": "CATTENOM 2",
+      "plantName": "CATTENOM 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1300,
+      "plantMw": 1300,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0105V",
+      "plantCode": "17W100P100P0190E",
+      "unitName": "CATTENOM 4",
+      "plantName": "CATTENOM 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1300,
+      "plantMw": 1300,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0108P",
+      "plantCode": "17W100P100P01938",
+      "unitName": "CHINON 3",
+      "plantName": "CHINON 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 905,
+      "plantMw": 905,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P01101",
+      "plantCode": "17W100P100P01954",
+      "unitName": "CHOOZ 1",
+      "plantName": "CHOOZ 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1500,
+      "plantMw": 1500,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0112Y",
+      "plantCode": "17W100P100P01962",
+      "unitName": "CHOOZ 2",
+      "plantName": "CHOOZ 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1500,
+      "plantMw": 1500,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0119K",
+      "plantCode": "17W100P100P0202X",
+      "unitName": "CRUAS 4",
+      "plantName": "CRUAS 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 915,
+      "plantMw": 915,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0120Z",
+      "plantCode": "17W100P100P0203V",
+      "unitName": "DAMPIERRE 1",
+      "plantName": "DAMPIERRE 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 890,
+      "plantMw": 890,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0126N",
+      "plantCode": "17W100P100P0209J",
+      "unitName": "FLAMANVILLE 1",
+      "plantName": "FLAMANVILLE 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1330,
+      "plantMw": 1330,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0127L",
+      "plantCode": "17W100P100P0210Y",
+      "unitName": "FLAMANVILLE 2",
+      "plantName": "FLAMANVILLE 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1330,
+      "plantMw": 1330,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0128J",
+      "plantCode": "17W100P100P0211W",
+      "unitName": "GOLFECH 1",
+      "plantName": "GOLFECH 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1310,
+      "plantMw": 1310,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0129H",
+      "plantCode": "17W100P100P0212U",
+      "unitName": "GOLFECH 2",
+      "plantName": "GOLFECH 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1310,
+      "plantMw": 1310,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0130W",
+      "plantCode": "17W100P100P0213S",
+      "unitName": "GRAVELINES 1",
+      "plantName": "GRAVELINES 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0133Q",
+      "plantCode": "17W100P100P0216M",
+      "unitName": "GRAVELINES 4",
+      "plantName": "GRAVELINES 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0135M",
+      "plantCode": "17W100P100P0217K",
+      "unitName": "GRAVELINES 5",
+      "plantName": "GRAVELINES 5",
+      "area": "10YFR-RTE------C",
+      "unitMw": 910,
+      "plantMw": 910,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0139E",
+      "plantCode": "17W100P100P0221T",
+      "unitName": "PALUEL 1",
+      "plantName": "PALUEL 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1330,
+      "plantMw": 1330,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0142P",
+      "plantCode": "17W100P100P0224N",
+      "unitName": "PALUEL 4",
+      "plantName": "PALUEL 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1330,
+      "plantMw": 1330,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0144L",
+      "plantCode": "17W100P100P0226J",
+      "unitName": "PENLY 2",
+      "plantName": "PENLY 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1330,
+      "plantMw": 1330,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0145J",
+      "plantCode": "17W100P100P0227H",
+      "unitName": "ST ALBAN 1",
+      "plantName": "ST ALBAN 1",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1335,
+      "plantMw": 1335,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0146H",
+      "plantCode": "17W100P100P0228F",
+      "unitName": "ST ALBAN 2",
+      "plantName": "ST ALBAN 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1335,
+      "plantMw": 1335,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0150Q",
+      "plantCode": "17W100P100P0232O",
+      "unitName": "TRICASTIN 2",
+      "plantName": "TRICASTIN 2",
+      "area": "10YFR-RTE------C",
+      "unitMw": 915,
+      "plantMw": 915,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0152M",
+      "plantCode": "17W100P100P0233M",
+      "unitName": "TRICASTIN 3",
+      "plantName": "TRICASTIN 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 915,
+      "plantMw": 915,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P0153K",
+      "plantCode": "17W100P100P0234K",
+      "unitName": "TRICASTIN 4",
+      "plantName": "TRICASTIN 4",
+      "area": "10YFR-RTE------C",
+      "unitMw": 915,
+      "plantMw": 915,
+      "validFrom": 946684800
+    },
+    {
+      "unitCode": "17W100P100P03639",
+      "plantCode": "17W100P100P0362B",
+      "unitName": "FLAMANVILLE 3",
+      "plantName": "FLAMANVILLE 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1675,
+      "plantMw": 1675,
+      "validFrom": 1704844800,
+      "validTo": 1716249600
+    },
+    {
+      "unitCode": "17W100P100P03639",
+      "plantCode": "17W100P100P0362B",
+      "unitName": "FLAMANVILLE 3",
+      "plantName": "FLAMANVILLE 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1620,
+      "plantMw": 1620,
+      "validFrom": 1716249600,
+      "validTo": 1790035200
+    },
+    {
+      "unitCode": "17W100P100P03639",
+      "plantCode": "17W100P100P0362B",
+      "unitName": "FLAMANVILLE 3",
+      "plantName": "FLAMANVILLE 3",
+      "area": "10YFR-RTE------C",
+      "unitMw": 1600,
+      "plantMw": 1600,
+      "validFrom": 1790035200
+    }
+  ]
+}

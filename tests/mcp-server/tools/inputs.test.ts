@@ -1,0 +1,304 @@
+/**
+ * @fileoverview Arguments as clients send them: numbers, switches and lists as text, other spellings, blanks and aliases.
+ * @module tests/mcp-server/tools/inputs.test
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { describe, expect, it } from 'vitest';
+import {
+  AREA_ALIASES,
+  AREAS_ALIASES,
+  areaInput,
+  areasInput,
+  choiceInput,
+  choicesInput,
+  flagInput,
+  integersInput,
+  listInput,
+  numberInput,
+  offsetInput,
+  optionalChoiceInput,
+  requiredChoiceInput,
+  requiredListInput,
+  resolutionInput,
+  resolveAreaInput,
+  resolveFuelInput,
+  stageInput,
+  textInput,
+  WINDOW_ALIASES,
+  windowInputs,
+} from '@/mcp-server/tools/inputs.js';
+
+/** A tool that returns its arguments as its handler sees them. */
+function echo(
+  input: z.ZodObject,
+  inputAliases: Record<string, string> = {},
+): (args: Record<string, unknown>) => Promise<{ error?: any; seen?: any }> {
+  const definition = tool('echo_input', {
+    description: 'Returns its arguments.',
+    input,
+    inputAliases,
+    output: z.object({ seen: z.string().describe('The arguments, as JSON.') }),
+    handler: (args) => ({ seen: JSON.stringify(args) }),
+    format: ({ seen }) => [{ type: 'text', text: seen }],
+  });
+  return async (args) => {
+    const { isError, structuredContent } = await runToolContract(definition, args);
+    const answer = structuredContent as any;
+    return isError ? { error: answer.error } : { seen: JSON.parse(answer.seen) };
+  };
+}
+const send = async (field: z.ZodType, value: unknown): Promise<any> => {
+  const { error, seen } = await echo(z.object({ field }))({ field: value });
+  return error ? error.data.reason : seen.field;
+};
+const REFUSED = 'invalid_arguments';
+
+describe('a number', () => {
+  it.each<[unknown, unknown]>([
+    [12.5, 12.5],
+    ['12.5', 12.5],
+    [' -3 ', -3],
+    ['0', 0],
+    ['', undefined],
+    ['  ', undefined],
+    ['12,5', REFUSED],
+    ['0x10', REFUSED],
+    ['1e3', REFUSED],
+    ['012', REFUSED],
+    ['ten', REFUSED],
+    ['NaN', REFUSED],
+    ['Infinity', REFUSED],
+    [true, REFUSED],
+  ])('sent as %j is read as %j', async (sent, read) => {
+    expect(await send(numberInput('A number.'), sent)).toEqual(read);
+  });
+
+  it('of rows to skip is whole and not below 0', async () => {
+    expect(await send(offsetInput, '40')).toBe(40);
+    expect(await send(offsetInput, '')).toBe(0);
+    expect(await send(offsetInput, undefined)).toBe(0);
+    expect(await send(offsetInput, -1)).toBe(REFUSED);
+    expect(await send(offsetInput, 1.5)).toBe(REFUSED);
+  });
+});
+
+describe('a switch', () => {
+  it.each<[unknown, unknown]>([
+    [true, true],
+    ['true', true],
+    [' TRUE ', true],
+    ['False', false],
+    [false, false],
+    ['', false],
+    [undefined, false],
+    ['yes', REFUSED],
+    [1, REFUSED],
+  ])('sent as %j is read as %j', async (sent, read) => {
+    expect(await send(flagInput('A switch.'), sent)).toBe(read);
+    expect(await send(stageInput, sent)).toBe(read);
+  });
+});
+
+describe('a text', () => {
+  it('is trimmed, and blank means left out', async () => {
+    const field = textInput('A text.');
+    expect(await send(field, ' river  water ')).toBe('river  water');
+    expect(await send(field, ' ')).toBeUndefined();
+    expect(await send(field, '7')).toBe('7');
+    expect(await send(field, 7)).toBe('7');
+    expect(await send(field, ['7'])).toBe(REFUSED);
+  });
+});
+
+describe('a choice', () => {
+  const OPTIONS = ['fuel', 'offshore_grid'] as const;
+
+  it.each<[unknown, unknown]>([
+    ['offshore_grid', 'offshore_grid'],
+    ['Offshore Grid', 'offshore_grid'],
+    ['offshore-grid', 'offshore_grid'],
+    ['OFFSHOREGRID', 'offshore_grid'],
+    ['offshore', REFUSED],
+    [3, REFUSED],
+  ])('sent as %j is read as %j', async (sent, read) => {
+    expect(await send(choiceInput(OPTIONS, 'fuel', 'A choice.'), sent)).toBe(read);
+    expect(await send(optionalChoiceInput(OPTIONS, 'A choice.'), sent)).toBe(read);
+    expect(await send(requiredChoiceInput(OPTIONS, 'A choice.'), sent)).toBe(read);
+  });
+
+  it('left blank is the default, nothing, or refused, as the field has it', async () => {
+    for (const blank of ['', ' ', undefined]) {
+      expect(await send(choiceInput(OPTIONS, 'fuel', 'A choice.'), blank)).toBe('fuel');
+      expect(await send(optionalChoiceInput(OPTIONS, 'A choice.'), blank)).toBeUndefined();
+      expect(await send(requiredChoiceInput(OPTIONS, 'A choice.'), blank)).toBe(REFUSED);
+    }
+  });
+
+  it('of several takes any number of them', async () => {
+    const field = choicesInput(OPTIONS, 'Choices.');
+    expect(await send(field, 'Fuel, offshore grid')).toEqual(['fuel', 'offshore_grid']);
+    expect(await send(field, ['FUEL', ''])).toEqual(['fuel']);
+    expect(await send(field, '')).toEqual([]);
+    expect(await send(field, ['fuel', 'wind'])).toBe(REFUSED);
+  });
+
+  it('of row size is an hour unless the tool says otherwise', async () => {
+    expect(await send(resolutionInput(), undefined)).toBe('hour');
+    expect(await send(resolutionInput('native'), undefined)).toBe('native');
+    expect(await send(resolutionInput(), 'Week')).toBe('week');
+    expect(await send(resolutionInput(), 'minute')).toBe(REFUSED);
+  });
+});
+
+describe('a list', () => {
+  it.each<[unknown, unknown]>([
+    [
+      ['NO2', 'DK1'],
+      ['NO2', 'DK1'],
+    ],
+    ['NO2', ['NO2']],
+    ['NO2, DK1,', ['NO2', 'DK1']],
+    ['["NO2", "DK1"]', ['NO2', 'DK1']],
+    [[' NO2 ', '', '  '], ['NO2']],
+    // A name that holds a comma stays whole in a real list.
+    [['Bosnia, Herzegovina'], ['Bosnia, Herzegovina']],
+    ['', undefined],
+    [[], undefined],
+    [[''], undefined],
+    [' , ', undefined],
+    [[1], ['1']],
+    [{ name: 'NO2' }, REFUSED],
+  ])('sent as %j is read as %j', async (sent, read) => {
+    expect(await send(listInput('Names.'), sent)).toEqual(read);
+    expect(await send(areasInput('Omit for all.'), sent)).toEqual(read);
+    expect(await send(requiredListInput('Names.'), sent)).toEqual(read ?? REFUSED);
+  });
+
+  it('holds at most 100 names', async () => {
+    const names = Array.from({ length: 101 }, (_, i) => `n${i}`);
+    expect(await send(listInput('Names.'), names.slice(1))).toHaveLength(100);
+    expect(await send(listInput('Names.'), names)).toBe(REFUSED);
+    expect(await send(listInput('Names.'), names.join())).toBe(REFUSED);
+    expect(await send(requiredListInput('Names.'), names)).toBe(REFUSED);
+    expect(
+      await send(
+        integersInput('Years.'),
+        names.map((_, i) => i),
+      ),
+    ).toBe(REFUSED);
+  });
+
+  it.each<[unknown, unknown]>([
+    [
+      [2025, 2026],
+      [2025, 2026],
+    ],
+    [2026, [2026]],
+    ['2025, 2026', [2025, 2026]],
+    [
+      ['2025', 2026],
+      [2025, 2026],
+    ],
+    [0, [0]],
+    ['', undefined],
+    [2026.5, REFUSED],
+    ['2026-07', REFUSED],
+  ])('of whole numbers sent as %j is read as %j', async (sent, read) => {
+    expect(await send(integersInput('Years.'), sent)).toEqual(read);
+  });
+
+  it('of one area is that area where a tool reads one', async () => {
+    const field = areaInput('An area.');
+    expect(await send(field, ' NO2 ')).toBe('NO2');
+    expect(await send(field, ['NO2'])).toBe('NO2');
+    expect(await send(field, ['NO2', 'DK1'])).toBe(REFUSED);
+    expect(await send(field, ' ')).toBe(REFUSED);
+  });
+});
+
+describe('other names of a field', () => {
+  const window = windowInputs({ clock: 'UTC', defaultWindow: 'the newest day', maxDays: 92 });
+
+  it.each([
+    ['area', 'areas'],
+    ['countries', 'areas'],
+    ['country', 'areas'],
+    ['zone', 'areas'],
+    ['zones', 'areas'],
+    ['date', 'to'],
+    ['day', 'to'],
+    ['end', 'to'],
+    ['end_date', 'to'],
+    ['to_date', 'to'],
+    ['from_date', 'from'],
+    ['start', 'from'],
+    ['start_date', 'from'],
+  ])('%s is read as %s', async (alias, field) => {
+    const input = z.object({ areas: areasInput('Omit for all.'), ...window });
+    const read = echo(input, { ...AREAS_ALIASES, ...WINDOW_ALIASES });
+    const value = field === 'areas' ? ['2026-07-01'] : '2026-07-01';
+    expect((await read({ [alias]: '2026-07-01' })).seen).toEqual({ [field]: value });
+  });
+
+  it('are taken where one area is read, too', async () => {
+    const read = echo(z.object({ area: areaInput('An area.') }), AREA_ALIASES);
+    for (const alias of ['areas', 'country', 'zone']) {
+      expect((await read({ [alias]: ['NO2'] })).seen).toEqual({ area: 'NO2' });
+    }
+  });
+
+  it('that no field has are refused by name', async () => {
+    const read = echo(z.object(window), WINDOW_ALIASES);
+    const { error } = await read({ from: '2026-07-01', until: '2026-07-02' });
+    expect(error.data.reason).toBe(REFUSED);
+    expect(error.message).toContain('until');
+  });
+});
+
+describe('a name of an area', () => {
+  it('that matches nothing is reported beside one that does', () => {
+    const { areas, unresolved } = resolveAreaInput(['Norge', 'Atlantis'], { use: 'national' });
+    expect(areas.map(({ record }) => record.code)).toEqual(['NO']);
+    expect(unresolved).toMatchObject([{ input: 'Atlantis' }]);
+  });
+
+  it('fails when none matches, with the nearest names', () => {
+    const fail = (names: string[]) => () => resolveAreaInput(names, { use: 'national' });
+    expect(fail(['Atlantis', 'Norwey'])).toThrow(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^No area matches "Atlantis".*; "Norwey" \(closest: .*Norway/,
+        ),
+        data: expect.objectContaining({ reason: 'area_not_found' }),
+      }),
+    );
+  });
+
+  it('left out stands for every area', () => {
+    expect(resolveAreaInput(undefined, { use: 'price' }).areas.length).toBeGreaterThan(40);
+  });
+});
+
+describe('a name of a fuel', () => {
+  it('is a fuel, a published name or a group', () => {
+    expect(resolveFuelInput(undefined)).toBeUndefined();
+    expect(resolveFuelInput(['Wind', 'Fossil Gas'])).toEqual([
+      'gas',
+      'wind_offshore',
+      'wind_onshore',
+    ]);
+  });
+
+  it('that is none of them fails with all that are', () => {
+    expect(() => resolveFuelInput(['wind', 'plutonium', 'tea'])).toThrow(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^No fuel or group is called "plutonium", "tea"\. Fuels: .*wind_onshore.* Groups: .*renewable/,
+        ),
+        data: { reason: 'fuel_not_found', unknown: ['plutonium', 'tea'] },
+      }),
+    );
+  });
+});

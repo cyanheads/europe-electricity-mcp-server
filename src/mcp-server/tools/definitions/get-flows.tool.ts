@@ -1,0 +1,669 @@
+/**
+ * @fileoverview eurogrid_get_flows: metered flows and trade schedules across an area's borders, with their total.
+ * @module mcp-server/tools/definitions/get-flows
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { countLimit } from '@/mcp-server/tools/count-limit.js';
+import {
+  AREA_TYPES,
+  type AreaCoverage,
+  buildSeriesEnvelope,
+  loadingNotice,
+  notify,
+  point,
+} from '@/mcp-server/tools/envelope.js';
+import { LOAD_ERRORS, STAGING_ERRORS, WINDOW_ERRORS } from '@/mcp-server/tools/errors.js';
+import {
+  AREA_ALIASES,
+  areaInput,
+  choiceInput,
+  offsetInput,
+  resolutionInput,
+  resolveAreaInput,
+  stageInput,
+  textInput,
+  WINDOW_ALIASES,
+  windowInputs,
+} from '@/mcp-server/tools/inputs.js';
+import {
+  noticeFields,
+  noticeTrailer,
+  pagedFields,
+  pointField,
+  seriesEnvelopeFields,
+  stagedFields,
+} from '@/mcp-server/tools/output-schemas.js';
+import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
+import { formatAnswer } from '@/mcp-server/tools/render.js';
+import { checkStaging, stageWindow } from '@/mcp-server/tools/staging.js';
+import { type AreaWindow, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
+import { getServices } from '@/services/app-services.js';
+import { areaByEic, publishedPart } from '@/services/areas/resolve.js';
+import { newestInterval, readSeries } from '@/services/cache/reader.js';
+import { type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
+import { roundPower } from '@/services/rounding.js';
+import { aggregate } from '@/services/series/aggregate.js';
+import { coverageOf } from '@/services/series/coverage.js';
+import { difference, regrid, wholeMonths } from '@/services/series/side-by-side.js';
+import { eachSlice } from '@/services/series/slices.js';
+import { statsOf } from '@/services/series/stats.js';
+import { toTimeline } from '@/services/series/timeline.js';
+import { monthsOf } from '@/services/time/window.js';
+import { formatLocal } from '@/services/time/zones.js';
+import type {
+  AreaRecord,
+  AreaType,
+  Eic,
+  FileKey,
+  Resolution,
+  Span,
+  StoredSeries,
+  Timeline,
+} from '@/services/types.js';
+
+const DAY = 86_400;
+const MAX_DAYS = 366;
+const LIMIT = countLimit({ default: 100, cap: 8000 });
+
+/** The series behind each basis. */
+const BASES = {
+  physical: { dataset: 'flows', columns: ['flow'] },
+  scheduled_day_ahead: { dataset: 'schedules', columns: ['day_ahead'] },
+  scheduled_total: { dataset: 'schedules', columns: ['total'] },
+} as const;
+type Basis = (typeof BASES)[keyof typeof BASES];
+
+/** What to try for an area that publishes nothing on a basis. */
+const OTHER_BASES: Readonly<Record<keyof typeof BASES, string>> = {
+  physical: 'basis "scheduled_total"',
+  scheduled_day_ahead: 'basis "scheduled_total" or "physical"',
+  scheduled_total: 'basis "physical"',
+};
+
+const rowSchema = z
+  .object({
+    counterpart: z.string().describe('Code of the neighbour, or "total" for all listed borders.'),
+    start: z.string().describe('Start of the row, in local time.'),
+    net_mw: z
+      .number()
+      .optional()
+      .describe('Export minus import. Absent where one direction is not reported.'),
+    export_mw: z.number().optional().describe('Power leaving the area.'),
+    import_mw: z.number().optional().describe('Power entering the area.'),
+    unreported_intervals: z
+      .number()
+      .int()
+      .optional()
+      .describe('Published intervals of the row without a net flow; net_mw leaves them out.'),
+  })
+  .describe('One row.');
+type Row = z.infer<typeof rowSchema>;
+
+const newestSchema = z
+  .object({
+    start: z.string().describe('Start of the interval, in local time.'),
+    net_mw: z.number().describe('Net flow in it. Positive is export from the area.'),
+  })
+  .describe('One interval.');
+
+const borderSchema = z
+  .object({
+    code: z.string().describe('Code of the neighbour.'),
+    name: z.string().describe('Its name.'),
+    export_mwh: z.number().optional().describe('Energy that left the area.'),
+    import_mwh: z.number().optional().describe('Energy that entered the area.'),
+    net_mwh: z
+      .number()
+      .optional()
+      .describe('Export minus import, over the intervals with both directions.'),
+    hours_exporting: z.number().optional().describe('Hours with a net export.'),
+    hours_importing: z.number().optional().describe('Hours with a net import.'),
+    peak_export: pointField('Highest net export.').optional(),
+    peak_import: pointField('Highest net import, as a positive number.').optional(),
+    unreported_intervals: z
+      .number()
+      .int()
+      .optional()
+      .describe('Intervals of the window without a net flow, so far or for good.'),
+    newest: newestSchema.optional().describe('The newest interval of the window with a net flow.'),
+  })
+  .describe('One border.');
+
+export const getFlows = tool('eurogrid_get_flows', {
+  title: 'eurogrid_get_flows',
+  description:
+    "Get the power crossing an area's borders: exports, imports and net flow per neighbour, the newest interval, and the area's total. basis physical is where power actually flowed; the scheduled bases are what was traded, which often differs. Positive net is export from the area.",
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  input: z.object({
+    area: areaInput(
+      'Country or price zone whose borders to read. A country lists neighbouring countries, a price zone neighbouring zones.',
+    ),
+    counterpart: textInput(
+      'One neighbour, as a country or zone, or "total" for one row per interval over all borders together. Default: one row per interval and border.',
+    ),
+    basis: choiceInput(
+      ['physical', 'scheduled_day_ahead', 'scheduled_total'],
+      'physical',
+      'physical is metered flow. scheduled_day_ahead is trade from the day-ahead market. scheduled_total includes intraday trade.',
+    ),
+    ...windowInputs({
+      clock: "the area's own time",
+      defaultWindow: 'the last 24 published hours',
+      maxDays: MAX_DAYS,
+    }),
+    resolution: resolutionInput(),
+    limit: LIMIT.schema,
+    offset: offsetInput,
+    stage: stageInput,
+  }),
+  inputAliases: { ...AREA_ALIASES, ...WINDOW_ALIASES },
+  output: z.object({
+    ...seriesEnvelopeFields,
+    counterpart_level: z
+      .enum(['country', 'price_zone', 'control_area'])
+      .describe('What the listed neighbours are.'),
+    latest: newestSchema
+      .nullable()
+      .describe(
+        'Net flow over the listed borders in the newest interval of the window that all of them reported; null when there is none.',
+      ),
+    net_position: z
+      .object({
+        net_mwh: z.number().describe('Net export over the window; negative is import.'),
+        mean_mw: z.number().describe('Its average.'),
+        method: z
+          .enum(['published', 'sum_of_borders'])
+          .describe(
+            'published: the net position the platform gives for the area. sum_of_borders: added up here, over the intervals every listed border reported.',
+          ),
+      })
+      .nullable()
+      .describe("The area's total. Null for a single counterpart, and when no interval has one."),
+    borders: z.array(borderSchema).describe('One entry per border, largest net export first.'),
+    ...pagedFields(rowSchema, 'One row per interval and border, by start, then code.'),
+    ...stagedFields,
+  }),
+  enrichment: noticeFields,
+  enrichmentTrailer: noticeTrailer,
+  errors: [
+    {
+      reason: 'area_not_found',
+      code: JsonRpcErrorCode.NotFound,
+      thrownBy: 'service',
+      when: 'The area or the counterpart matched nothing.',
+      recovery:
+        'Call eurogrid_list_reference with topic "areas" and part of the name as filter, then pass a returned code.',
+    },
+    ...WINDOW_ERRORS,
+    ...LOAD_ERRORS,
+    ...STAGING_ERRORS,
+  ],
+
+  async handler(input, ctx) {
+    checkStaging(input.stage);
+    const { limit, notice: lowered } = LIMIT.apply(input.limit);
+    const basis = BASES[input.basis];
+    const { dataset } = basis;
+    const call = await resolveAreaWindows(
+      ctx,
+      { areas: [input.area], from: input.from, to: input.to },
+      {
+        use: 'flow',
+        maxDays: MAX_DAYS,
+        newest: basis,
+        defaultWindow: (newestEnd) => ({ from: newestEnd - DAY, to: newestEnd }),
+      },
+    );
+    const area = call.areas[0] as AreaWindow;
+    const { record, span, zone } = area;
+    const wantsTotal = input.counterpart?.toLowerCase() === 'total';
+    const named =
+      input.counterpart === undefined || wantsTotal
+        ? undefined
+        : resolveAreaInput([input.counterpart], { use: 'flow', dataset }).areas[0]?.record;
+    // Net positions are published for schedules only, and one border's net isn't the area's position.
+    const positionColumn = basis.dataset === 'schedules' && !named ? basis.columns[0] : undefined;
+    const files = monthsOf(span).flatMap((period): FileKey[] => [
+      { dataset, period },
+      ...(positionColumn ? [{ dataset: 'net_positions', period } as const] : []),
+    ]);
+
+    const { borders, choice, ensured, newestExport, published } = await withFiles(
+      ctx,
+      files,
+      async (ensured, read) => {
+        const months = await eachSlice(wholeMonths(span), ctx.signal, (month) =>
+          read((db) => {
+            const own = [record.eic];
+            return [
+              ...readSeries(db, { ...basis, areas: own, span: month }),
+              ...readSeries(db, { ...basis, partners: own, span: month }),
+            ];
+          }),
+        );
+        const stored = Map.groupBy(months.flat(), (series) =>
+          series.area === record.eic ? (series.partner as Eic) : series.area,
+        );
+        const choice = chooseCounterparts(record, [...stored.keys()].flatMap(knownArea), named);
+        const since = firstDayOf([...stored.values()].flat());
+        const own = read((db) => newestInterval(db, { ...basis, areas: [record.eic] }));
+        return {
+          ensured,
+          choice,
+          newestExport: own.get(record.eic)?.from ?? null,
+          borders: await eachSlice(choice.partners, ctx.signal, (partner) =>
+            readBorder(area, partner, stored.get(partner.eic) ?? [], { basis, read, since }),
+          ),
+          published: positionColumn && readPosition(area, positionColumn, read),
+        };
+      },
+    );
+
+    const total = await sumOfBorders(borders, span, ctx.signal);
+    const summaries = await eachSlice(borders, ctx.signal, (border) => borderSummary(border, zone));
+    const sum = statsOf(total.net);
+    const position = published && statsOf(published.position);
+    const best = position ?? sum;
+
+    const shared = {
+      now: getServices().now(),
+      pending: ensured.pending.length + ensured.failed.length > 0,
+      column: basis.columns[0],
+      files: ensured.ready.map(({ file }) => file),
+    };
+    const coverage: AreaCoverage[] = borders.map(({ net, newest, partner }) => ({
+      area: partner,
+      zone,
+      entry: coverageOf(net, { ...shared, area: partner, dataset, newest }),
+    }));
+    if (choice.isEmpty) {
+      const nothing = toTimeline([], span);
+      const entry = coverageOf(nothing, { ...shared, area: record, dataset, newest: newestExport });
+      coverage.push({ area: record, zone, entry });
+    } else if (published) {
+      const { newest, position: t } = published;
+      const entry = coverageOf(t, { ...shared, area: record, dataset: 'net_positions', newest });
+      if (entry.outcome !== 'not_reported') coverage.push({ area: record, zone, entry });
+    }
+    const hasNoSuchSeries =
+      choice.isEmpty &&
+      record.reports.includes(dataset) &&
+      coverage.every(({ entry }) => entry.outcome === 'not_reported');
+    const envelope = await buildSeriesEnvelope(ctx, {
+      ...call,
+      ensured: [ensured],
+      coverage,
+      // While a file is loading, what is absent says nothing about what is published.
+      notes: shared.pending
+        ? choice.reading
+        : [
+            ...choice.reading,
+            ...choice.notes,
+            ...(hasNoSuchSeries
+              ? [
+                  `Nothing is published for ${record.name} with basis "${input.basis}". Call again with ${OTHER_BASES[input.basis]}.`,
+                ]
+              : []),
+            ...borderNotes(borders, total, { hasPosition: Boolean(position), zone }),
+            ...(published && !position && sum
+              ? [
+                  `No net position is published for ${record.name} in this window, so net_position adds up the borders.`,
+                ]
+              : []),
+          ],
+    });
+
+    const sourcesAt = (to: Resolution) =>
+      wantsTotal
+        ? eachSlice([total], ctx.signal, (flow) => flowRows('total', flow, to, zone))
+        : eachSlice(borders, ctx.signal, (border) =>
+            flowRows(border.partner.code, border, to, zone),
+          );
+    const rows = await sourcesAt(input.resolution);
+    const page = await pageOfSources(rows, input.offset, limit, ctx.signal);
+    const { notice: unstaged, ...staged } = await stageWindow(ctx, {
+      tool: 'eurogrid_get_flows',
+      input,
+      envelope,
+      sources: input.stage ? await sourcesAt('native') : [],
+      columns: {
+        counterpart: 'VARCHAR',
+        net_mw: 'DOUBLE',
+        export_mw: 'DOUBLE',
+        import_mw: 'DOUBLE',
+      },
+    });
+    notify(
+      ctx,
+      loadingNotice(envelope),
+      lowered,
+      pageNotice(page, input.offset, envelope.window),
+      unstaged,
+    );
+    return {
+      ...envelope,
+      counterpart_level: AREA_TYPES[choice.level],
+      latest: newestOf(total.net, zone) ?? null,
+      net_position:
+        named || !best
+          ? null
+          : {
+              net_mwh: roundPower(best.mean * best.hours),
+              mean_mw: roundPower(best.mean),
+              method: position ? ('published' as const) : ('sum_of_borders' as const),
+            },
+      borders: summaries.toSorted(
+        (a, b) => (b.net_mwh ?? Number.NEGATIVE_INFINITY) - (a.net_mwh ?? Number.NEGATIVE_INFINITY),
+      ),
+      ...page,
+      ...staged,
+    };
+  },
+  format: (result) => formatAnswer(result),
+});
+
+/** Power across one border or several, seen from the area. `net` is NaN where either direction is. */
+interface Flow {
+  exports: Timeline;
+  imports: Timeline;
+  net: Timeline;
+}
+
+/** One border on its own intervals, over the part of the window in which the partner exists. */
+interface Border extends Flow {
+  /** When the border counts towards a total: not on days before its first value on which others have one, since the link may be new. */
+  counted: Span;
+  /** Start of the newest interval with both directions, inside the window or not. */
+  newest: number | null;
+  partner: AreaRecord;
+  series: readonly StoredSeries[];
+}
+
+/** Which neighbours an answer lists. */
+interface CounterpartChoice {
+  /** Nothing at all is published for the area in these months. */
+  isEmpty: boolean;
+  level: AreaType;
+  notes: string[];
+  /** By code. */
+  partners: AreaRecord[];
+  /** What the area the caller named stands for in the rows, where that is another one. */
+  reading: string[];
+}
+
+function knownArea(eic: Eic): AreaRecord[] {
+  const area = areaByEic(eic);
+  return area ? [area] : [];
+}
+
+const isWithin = (area: AreaRecord, around: AreaRecord): boolean =>
+  around.zones?.includes(area.eic) === true || area.parent === around.eic;
+
+/**
+ * Picks from the partners the files list, which are at overlapping levels, so that each neighbour is there once (R12).
+ * `named` is the one the caller asked for.
+ */
+function chooseCounterparts(
+  area: AreaRecord,
+  listed: readonly AreaRecord[],
+  named: AreaRecord | undefined,
+): CounterpartChoice {
+  const level = (['CTY', 'BZN', 'CTA'] as const).find((type) => area.types.includes(type)) ?? 'CTA';
+  const isEmpty = listed.length === 0;
+  const answer = (
+    partners: readonly AreaRecord[],
+    { notes = [], reading = [] }: Partial<Pick<CounterpartChoice, 'notes' | 'reading'>> = {},
+  ): CounterpartChoice => ({
+    isEmpty,
+    level,
+    notes,
+    reading,
+    partners: partners.toSorted((a, b) => a.code.localeCompare(b.code)),
+  });
+  const all = [...listed.filter(({ types }) => types.includes(level)), ...standIns(listed, level)];
+  const partners = all.filter(({ parent }) => !all.some(({ eic }) => eic === parent));
+  if (isEmpty || !named) {
+    const parts = partners.filter(({ types }) => !types.includes(level));
+    const names = parts.map(({ code, name }) => `${code} (${name})`).join(', ');
+    return answer(partners, {
+      notes:
+        parts.length > 0
+          ? [`Listed by zone or control area, because nothing is published by country: ${names}.`]
+          : [],
+    });
+  }
+
+  const ownLevel = (partner: AreaRecord): AreaType =>
+    partner.types.includes(level) ? level : partner.types.includes('BZN') ? 'BZN' : 'CTA';
+  if (listed.includes(named)) return { ...answer([named]), level: ownLevel(named) };
+  const inside = partsOf(named, listed);
+  const [first] = inside;
+  if (first) {
+    const codes = inside.map(({ code }) => code).join(', ');
+    const note = `${named.name} is read as ${codes}: borders of ${area.code} are published by ${ownLevel(first) === 'BZN' ? 'price zone' : 'control area'}.`;
+    return { ...answer(inside, { reading: [note] }), level: ownLevel(first) };
+  }
+  const around = listed.find((partner) => isWithin(named, partner));
+  if (around) {
+    return answer([around], {
+      reading: [
+        `${named.code} is read as ${around.name}, all of it: borders of ${area.code} are published by country. For ${named.code} alone pass a price zone as area.`,
+      ],
+    });
+  }
+  return answer([], {
+    notes: [
+      `No border between ${area.name} and ${named.name} is published. ${area.name} has: ${partners.map(({ code }) => code).join(', ')}.`,
+    ],
+  });
+}
+
+/** The listed price zones inside an area, else its listed control areas: either way each part once. */
+function partsOf(whole: AreaRecord, listed: readonly AreaRecord[]): AreaRecord[] {
+  const inside = listed.filter((area) => isWithin(area, whole));
+  const zones = inside.filter(({ types }) => types.includes('BZN'));
+  return zones.length > 0 ? zones : inside;
+}
+
+/** For a country's borders: the parts of neighbouring countries that aren't listed themselves. */
+function standIns(listed: readonly AreaRecord[], level: AreaType): AreaRecord[] {
+  if (level !== 'CTY') return [];
+  const countries = new Set(
+    listed.flatMap((area) => (area.parent ? (areaByEic(area.parent) ?? []) : [])),
+  );
+  return [...countries]
+    .filter((country) => country.types.includes('CTY') && !listed.includes(country))
+    .flatMap((country) => partsOf(country, listed));
+}
+
+/** Lays out both directions of a border. `series` are those between the two areas, over the whole months of the window. */
+function readBorder(
+  { record, span }: AreaWindow,
+  partner: AreaRecord,
+  series: readonly StoredSeries[],
+  { basis, read, since }: { basis: Basis; read: ReadSlice; since: number },
+): Border {
+  const existing = publishedPart(partner, span, basis.dataset) ?? span;
+  const grid = toTimeline(series, existing);
+  const [out = [], back = []] = [record.eic, partner.eic].map((from) =>
+    series.filter(({ area }) => area === from),
+  );
+  const exports = regrid(toTimeline(out, existing), grid);
+  const imports = regrid(toTimeline(back, existing), grid);
+  const newest = read((db) =>
+    [
+      newestInterval(db, { ...basis, areas: [record.eic], partners: [partner.eic] }),
+      newestInterval(db, { ...basis, areas: [partner.eic], partners: [record.eic] }),
+    ].flatMap((found) => [...found.values()].map(({ from }) => from)),
+  );
+  const firstDay = firstDayOf(series);
+  const from = firstDay > since ? Math.max(existing.from, firstDay) : existing.from;
+  return {
+    partner,
+    series,
+    exports,
+    imports,
+    net: difference(exports, imports),
+    newest: newest.length > 0 ? Math.min(...newest) : null,
+    counted: { from, to: existing.to },
+  };
+}
+
+/** Start of the first UTC day on which any of the series has a value. */
+function firstDayOf(series: readonly StoredSeries[]): number {
+  return Math.min(...series.map(({ days }) => Math.min(...days.keys()))) * DAY;
+}
+
+/** The net position the platform publishes for the area's schedules. */
+function readPosition(
+  { record, span }: AreaWindow,
+  column: 'day_ahead' | 'total',
+  read: ReadSlice,
+): { newest: number | null; position: Timeline } {
+  const query = { dataset: 'net_positions', columns: [column], areas: [record.eic] } as const;
+  return read((db) => ({
+    position: toTimeline(readSeries(db, { ...query, span }), span),
+    newest: newestInterval(db, query).get(record.eic)?.from ?? null,
+  }));
+}
+
+/** The borders added up, NaN where one that counts at the time has no value. */
+async function sumOfBorders(
+  borders: readonly Border[],
+  span: Span,
+  signal: AbortSignal,
+): Promise<Flow> {
+  const grid = toTimeline(
+    borders.flatMap(({ series }) => series),
+    span,
+  );
+  const added = new Uint8Array(grid.start.length);
+  const empty = () => new Float64Array(grid.start.length);
+  const sums = { exports: empty(), imports: empty(), net: empty() };
+  await eachSlice(borders, signal, ({ counted, exports, imports, net }) => {
+    const own = [
+      { sum: sums.exports, value: regrid(exports, grid).value },
+      { sum: sums.imports, value: regrid(imports, grid).value },
+      { sum: sums.net, value: regrid(net, grid).value },
+    ];
+    for (const [i, start] of grid.start.entries()) {
+      if (start < counted.from || start >= counted.to) continue;
+      added[i] = 1;
+      for (const { sum, value } of own) sum[i] = (sum[i] as number) + (value[i] as number);
+    }
+  });
+  const flow = (sum: Float64Array): Timeline => ({
+    ...grid,
+    value: sum.map((value, i) => (added[i] ? value : Number.NaN)),
+  });
+  return { exports: flow(sums.exports), imports: flow(sums.imports), net: flow(sums.net) };
+}
+
+function borderSummary(
+  { exports, imports, net, partner }: Border,
+  zone: string,
+): z.infer<typeof borderSchema> {
+  const [out, back, both] = [statsOf(exports), statsOf(imports), statsOf(net)];
+  const reversed = statsOf({ ...net, value: net.value.map((value) => -value) });
+  const absent = net.value.length - (both?.intervals ?? 0);
+  return {
+    code: partner.code,
+    name: partner.name,
+    ...(out && { export_mwh: roundPower(out.mean * out.hours) }),
+    ...(back && { import_mwh: roundPower(back.mean * back.hours) }),
+    ...(both &&
+      reversed && {
+        net_mwh: roundPower(both.mean * both.hours),
+        hours_exporting: reversed.negativeHours,
+        hours_importing: both.negativeHours,
+        ...(both.max.value > 0 && { peak_export: point(both.max, zone, roundPower) }),
+        ...(reversed.max.value > 0 && { peak_import: point(reversed.max, zone, roundPower) }),
+      }),
+    ...(absent > 0 && { unreported_intervals: absent }),
+    newest: newestOf(net, zone),
+  };
+}
+
+/** The newest interval with a value. */
+function newestOf(net: Timeline, zone: string): z.infer<typeof newestSchema> | undefined {
+  const last = net.value.findLastIndex((value) => !Number.isNaN(value));
+  if (last < 0) return;
+  return {
+    start: formatLocal(net.start[last] as number, zone),
+    net_mw: roundPower(net.value[last] as number),
+  };
+}
+
+/** What makes a border's figures or the total incomplete. */
+function borderNotes(
+  borders: readonly Border[],
+  total: Flow,
+  { hasPosition, zone }: { hasPosition: boolean; zone: string },
+): string[] {
+  const hasValue = ({ value }: Timeline) => value.some((one) => !Number.isNaN(one));
+  const oneWay = borders.flatMap(({ exports, imports, partner }) => {
+    if (hasValue(exports) === hasValue(imports)) return [];
+    return `${partner.code} (${hasValue(exports) ? 'exports' : 'imports'} only)`;
+  });
+  const notes =
+    oneWay.length > 0
+      ? [
+          `One direction is missing for ${oneWay.join(', ')}, so there is no net flow. The missing direction is not zero${hasPosition ? ', and the published net position may leave it out' : ''}.`,
+        ]
+      : [];
+  if (borders.length < 2) return notes;
+
+  const late = borders.flatMap(({ counted, net, partner }) =>
+    counted.from > (net.start[0] ?? counted.from)
+      ? `${partner.code} from ${formatLocal(counted.from, zone)}`
+      : [],
+  );
+  const absent = total.net.value.reduce((sum, value) => sum + (Number.isNaN(value) ? 1 : 0), 0);
+  const holders = borders.flatMap(({ counted, net, partner }) => {
+    const own = net.start.filter(
+      (start, i) => start >= counted.from && Number.isNaN(net.value[i] as number),
+    ).length;
+    return own > 0 ? `${partner.code} (${own})` : [];
+  });
+  return [
+    ...notes,
+    ...(late.length > 0
+      ? [
+          `Figures over all borders include these only from their first day with values: ${late.join(', ')}.`,
+        ]
+      : []),
+    ...(holders.length > 0
+      ? [
+          `Figures over all borders leave out ${absent} of ${total.net.value.length} intervals, in which a border has no net flow. Intervals without one: ${holders.join(', ')}.`,
+        ]
+      : []),
+  ];
+}
+
+/** The rows of one border, or of the total. */
+function flowRows(counterpart: string, flow: Flow, to: Resolution, zone: string): RowSource<Row> {
+  const { absent, mean: net, start } = aggregate(flow.net, to, zone);
+  const { mean: exports } = aggregate(flow.exports, to, zone);
+  const { mean: imports } = aggregate(flow.imports, to, zone);
+  const isPublished = to === 'native' && counterpart !== 'total';
+  const mean = (values: Float64Array, i: number) => {
+    const value = values[i] as number;
+    return isPublished ? value : roundPower(value);
+  };
+  return {
+    start,
+    has: (i) => [net, exports, imports].some((values) => !Number.isNaN(values[i])),
+    row: (i) => ({
+      counterpart,
+      start: formatLocal(start[i] as number, zone),
+      ...reported({
+        net_mw: roundPower(net[i] as number),
+        export_mw: mean(exports, i),
+        import_mw: mean(imports, i),
+        unreported_intervals: Number.isNaN(net[i]) ? undefined : absent[i] || undefined,
+      }),
+    }),
+  };
+}

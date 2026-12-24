@@ -1,0 +1,12 @@
+file_name	year	month	max_update_time(UTC)	export_time(UTC)
+2026_12_BalancingBorderCapacityLimitations_IFs_4.3_4.4_r3.1	2026	12	24-12-2026 03:40:50	24-12-2026 04:14:44
+2026_12_CommercialSchedulesNetPositions_12.1.F_r3.1	2026	12	24-12-2026 03:45:09	24-12-2026 04:10:16
+2026_12_CommercialSchedules_12.1.F_r3.1	2026	12	24-12-2026 03:45:06	24-12-2026 04:10:05
+2026_12_EnergyPrices_12.1.D_r3.1	2026	12	24-12-2026 03:20:05	24-12-2026 04:07:32
+2026_12_AggregatedGenerationPerType_16.1.B_C_r3	2026	12	24-12-2026 03:45:05	24-12-2026 04:03:07
+2026_12_AggregatedGenerationPerType_16.1.B_C_ValueHistory_r3	2026	12	23-12-2026 21:38:40	23-12-2026 21:40:06
+2026_12_UnavailabilityInTheTransmissionGrid_10.1.A_B_r3.1	2026	12	23-12-2026 19:39:46	23-12-2026 19:43:36
+2026_12_UnavailabilityInTheTransmissionGridAffectedAssets_10.1.A_B_r3	2026	12	23-12-2026 14:19:47	23-12-2026 14:36:31
+2016_AggregatedFillingRateOfWaterReservoirsAndHydroStoragePlants_16.1.D_r3	2016		08-08-2025 09:59:38	10-02-2026 08:53:53
+2025_06_FlowBasedAllocationsCongestionIncome_12.1.E_r3.csv	2025	6	15-07-2025 06:30:32	15-07-2025 08:49:45
+InstalledGenerationCapacityAggregated_14.1.A_r3			23-12-2026 14:35:40	23-12-2026 14:54:54

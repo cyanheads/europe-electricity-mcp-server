@@ -1,0 +1,12 @@
+{
+  "source": ["2026_07_CommercialSchedulesNetPositions_12.1.F_r3.1"],
+  "common": { "area": "NO1", "start": "2026-07-07T10:00Z" },
+  "items": [
+    {
+      "column": "day_ahead",
+      "minutes": 15,
+      "values": [-1308.175, -1308.175, -1308.175, -1308.175]
+    },
+    { "column": "total", "minutes": 60, "values": [-1306.5] }
+  ]
+}

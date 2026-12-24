@@ -1,0 +1,66 @@
+{
+  "source": ["2026_07_UnavailabilityInTheTransmissionGrid_10.1.A_B_r3.1"],
+  "common": { "dataset": "transmission_outages", "status": "Active" },
+  "items": [
+    {
+      "instance": "-P3dIpPO2FzlV_FE_qzMIQ",
+      "version": 56,
+      "type": "Planned",
+      "start": 1784005200,
+      "end": 1784041200,
+      "published": 1784052821,
+      "area": "10Y1001A1001A82H",
+      "partner": "10YNO-2--------T",
+      "assetCodes": "11TD2L0000000471",
+      "assetNames": "TTG/380/CONNEFORDE-DIELE/RT",
+      "assetType": "AC Link",
+      "reason": "Foreseen Maintenance",
+      "segments": [[1784005200, 1784041200, 1444]]
+    },
+    {
+      "instance": "R81GZKShdo2f7MUQReoq0A",
+      "version": 232,
+      "type": "Planned",
+      "start": 1784001600,
+      "end": 1784037600,
+      "published": 1784052732,
+      "area": "10Y1001A1001A82H",
+      "partner": "10YNO-2--------T",
+      "assetCodes": "11TD2L000000017A",
+      "assetNames": "TTG/380/BECHTERDISSEN-ELSEN/1",
+      "assetType": "AC Link",
+      "reason": "Foreseen Maintenance",
+      "segments": [[1784001600, 1784037600, 1444]]
+    },
+    {
+      "instance": "oO4aEyTOd7hQAAPXNjagWw",
+      "version": 232,
+      "type": "Planned",
+      "start": 1784001600,
+      "end": 1784037600,
+      "published": 1784052732,
+      "area": "10YNO-2--------T",
+      "partner": "10Y1001A1001A82H",
+      "assetCodes": "11TD2L000000017A",
+      "assetNames": "TTG/380/BECHTERDISSEN-ELSEN/1",
+      "assetType": "AC Link",
+      "reason": "Foreseen Maintenance",
+      "segments": [[1784001600, 1784037600, 1444]]
+    },
+    {
+      "instance": "LRdbPhcgQ9zZH-0NXT92Yg",
+      "version": 31,
+      "type": "Planned",
+      "start": 1782709200,
+      "end": 1783004400,
+      "published": 1782930574,
+      "area": "10YNO-2--------T",
+      "partner": "10Y1001A1001A82H",
+      "assetCodes": "11TD2L0000000447",
+      "assetNames": "TTG/380/BUETTEL-WILSTER W/RT",
+      "assetType": "AC Link",
+      "reason": "Foreseen Maintenance",
+      "segments": [[1782864000, 1783004400, 1444]]
+    }
+  ]
+}

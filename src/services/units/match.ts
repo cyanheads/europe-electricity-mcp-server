@@ -1,0 +1,243 @@
+/**
+ * @fileoverview Matches a plant or unit name against the registry (R19).
+ * @module services/units/match
+ */
+
+import { normalizeName } from '@/services/areas/normalize.js';
+import { areaByEic } from '@/services/areas/resolve.js';
+import type { UnitRecord } from '@/services/types.js';
+import type { UnitIndex } from '@/services/units/registry.js';
+
+/** Words for a unit, which one operator writes before its number and the next leaves out. */
+const WORD_FOR_UNIT = /^(?:unit|block|blok|reactor)$/;
+
+/** The words that tell units of one plant apart: `1`, `2B`, `C`, `G21`, `IV`. */
+const UNIT_NUMBER = /^(?:\d+\p{L}?|\p{L}\d*|[ivx]+)$/u;
+
+/** Letters that operators also write as two: `Völklingen` is filed as `Voelklingen`. */
+const TWO_LETTERS: ReadonlyMap<string, string> = new Map([
+  ['ä', 'ae'],
+  ['ö', 'oe'],
+  ['ü', 'ue'],
+  ['ø', 'oe'],
+  ['å', 'aa'],
+]);
+
+/** A way the registry writes, or once wrote, a unit. */
+interface Spelling {
+  placeWords: readonly string[];
+  plantKeys: readonly string[];
+  record: UnitRecord;
+  unitKeys: readonly string[];
+  /** Of the unit's name, then of the plant's. */
+  words: readonly string[];
+}
+
+/** Lookups by name over the registry. */
+export type UnitMatcher = Pick<UnitIndex, 'closest' | 'match'>;
+
+/**
+ * Finds units by code or name: a unit's or plant's code, a unit's whole name, a plant's whole name, then names in which
+ * every word of the input starts a word, then places in the same way, since Czech plants are filed under abbreviations. The
+ * first of these that finds anything decides. Units come as `newestOf()` gives them. A record for a plant without units
+ * stands for the plant's units where it has any. When units belong to several plants the answer is ambiguous, but plants
+ * that never list a unit, or only cancelled ones, give way to the others: they have no output.
+ */
+export function unitMatcher(
+  records: readonly UnitRecord[],
+  newestOf: (unitCode: string) => UnitRecord | undefined,
+): UnitMatcher {
+  const spellings = spellingsOf(records);
+  const unitsOf = Map.groupBy(
+    records.filter((record) => !isPlantOnly(record)),
+    ({ plantCode }) => plantCode,
+  );
+  const codesOf = (record: UnitRecord): string[] =>
+    (isPlantOnly(record) && unitsOf.get(record.plantCode)?.map(({ unitCode }) => unitCode)) || [
+      record.unitCode,
+    ];
+
+  const match: UnitMatcher['match'] = (input) => {
+    const code = input.trim().toUpperCase();
+    const keys = new Set(waysToAsk(input).map((words) => words.join('')));
+    keys.delete('');
+    const isNamed = wordFilter(input);
+    const tests: ((spelling: Spelling) => boolean)[] = [
+      ({ record }) => record.unitCode === code,
+      ({ record }) => record.plantCode === code,
+      ({ unitKeys }) => unitKeys.some((key) => keys.has(key)),
+      ({ plantKeys }) => plantKeys.some((key) => keys.has(key)),
+      ({ words }) => isNamed(words),
+      ({ placeWords }) => isNamed(placeWords),
+    ];
+    for (const [i, test] of tests.entries()) {
+      const codes = new Set(spellings.filter(test).flatMap(({ record }) => codesOf(record)));
+      const units = [...codes]
+        .flatMap((each) => newestOf(each) ?? [])
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true }));
+      if (units.length === 0) continue;
+      if (i < 2) return { kind: 'units', units };
+
+      const plants = [...Map.groupBy(units, plantOf).values()];
+      const working = plants.filter((plant) => plant.some(canProduce));
+      const fitting = working.length > 0 ? working : plants;
+      return { kind: fitting.length === 1 ? 'units' : 'ambiguous', units: fitting.flat() };
+    }
+    return { kind: 'none' };
+  };
+
+  // Plants that share a word with the input. Then, since Italy's registry drops the vowels, plants with its consonants.
+  const closest: UnitMatcher['closest'] = (input) => {
+    const [words = []] = waysToWrite(input);
+    const telling = words.filter((word) => word.length > 3 && !WORD_FOR_UNIT.test(word));
+    const found = telling.flatMap((word) => {
+      const named = match(word);
+      return named.kind === 'none' ? [] : named.units;
+    });
+    if (found.length === 0) {
+      const frames = telling.map(consonantsOf).filter((frame) => frame.length > 3);
+      const isLike = ({ words: own }: Spelling) =>
+        own.some((word) => frames.some((frame) => consonantsOf(word).includes(frame)));
+      found.push(...spellings.filter(isLike).map(({ record }) => record));
+    }
+    return [...new Set(found.map((record) => record.plantName ?? nameOf(record)))].slice(0, 3);
+  };
+
+  return { closest, match };
+}
+
+/** A name's words as they are compared, once for each way its letters are written. */
+function waysToWrite(name: string): string[][] {
+  const written = name.normalize('NFC').toLowerCase();
+  const inFull = written.replace(/[äöüøå]/g, (letter) => TWO_LETTERS.get(letter) ?? letter);
+  return [...new Set([written, inFull])].map((text) =>
+    normalizeName(text)
+      .split(' ')
+      .map((word) => (/^(?:saint|sankt|sint)$/.test(word) ? 'st' : word)),
+  );
+}
+
+/**
+ * What was asked for, as `waysToWrite()` gives it, and also without the word for a unit where a name is left: "Flamanville
+ * unit 3" is filed as `FLAMANVILLE 3`. "Unit 3" stays as it is, since a number alone would be in the names of many plants.
+ */
+function waysToAsk(input: string): string[][] {
+  return waysToWrite(input).flatMap((words) => {
+    const rest = words.filter((word) => !WORD_FOR_UNIT.test(word));
+    const isShorter = rest.length < words.length && !rest.every((word) => UNIT_NUMBER.test(word));
+    return isShorter ? [words, rest] : [words];
+  });
+}
+
+const consonantsOf = (word: string): string => word.replace(/[aeiouy]/g, '');
+
+/**
+ * Tests names for the input: every word of it starts a word, or it starts at a word and runs on, so that "nord link" finds
+ * `NordLink`. Numbers, single letters and Roman numerals have to stand alone: "1" isn't in `Unit 12`, nor "B" in `Block A`.
+ * A word for a unit may be missing from the name.
+ */
+export function nameFilter(
+  input: string,
+): (names: readonly (string | null | undefined)[]) => boolean {
+  const isNamed = wordFilter(input);
+  const known = new Map<string, boolean>();
+  return (names) => {
+    const written = names.filter(Boolean).join(' ');
+    const before = known.get(written);
+    if (before !== undefined) return before;
+    const found = isNamed(waysToWrite(written).flat());
+    known.set(written, found);
+    return found;
+  };
+}
+
+/** A unit's name, else its plant's, else its code. */
+export function nameOf({ plantName, unitCode, unitName }: UnitRecord): string {
+  return unitName ?? plantName ?? unitCode;
+}
+
+/** For a name that finds nothing: a sentence with the plants whose names are nearest, or nothing. Starts with a space. */
+export function closestPlants(units: Pick<UnitIndex, 'closest'>, name: string): string {
+  const closest = units.closest(name);
+  return closest.length > 0 ? ` The closest plant names are ${closest.join(', ')}.` : '';
+}
+
+/** Whether a record stands for a plant that lists no units. The registry gives such a plant's capacity and no more. */
+export function isPlantOnly({ plantCode, unitCode }: UnitRecord): boolean {
+  return unitCode === plantCode;
+}
+
+/** `nameFilter()` over the words of names, as `waysToWrite()` gives them. */
+function wordFilter(input: string): (words: readonly string[]) => boolean {
+  const filters = waysToAsk(input).map(filterFor);
+  return (words) => filters.some((isNamed) => isNamed(words));
+}
+
+function filterFor(ofInput: readonly string[]): (words: readonly string[]) => boolean {
+  const asked = ofInput.filter(Boolean);
+  const key = asked.join('');
+  if (key === '') return () => false;
+  const runsOn = (words: readonly string[], from: number) => {
+    let text = '';
+    // One word more than the key fills, since a number may go on in it.
+    for (let i = from; i < words.length && text.length <= key.length; i++) text += words[i];
+    return startsWith(text, key, asked.at(-1));
+  };
+  return (words) =>
+    asked.every((word) => words.some((each) => startsWith(each, word))) ||
+    words.some((_, i) => runsOn(words, i));
+}
+
+/**
+ * Whether a name goes on after `start`, whose last word is `lastWord`. What tells units apart has to stand alone: "1" doesn't
+ * start `12`, nor "b" `block`, nor "ii" `iii`.
+ */
+function startsWith(text: string, start: string, lastWord = start): boolean {
+  if (!text.startsWith(start)) return false;
+  const rest = text.slice(start.length);
+  if (/\d$/.test(lastWord)) return !/^\d/.test(rest);
+  return !/^(?:\p{L}|[ivx]+)$/u.test(lastWord) || !/^\p{L}/u.test(rest);
+}
+
+/** Every way each unit is written, once: most records only differ in their dates and capacity. */
+function spellingsOf(records: readonly UnitRecord[]): Spelling[] {
+  const distinct = new Map(
+    records.map((record) => [
+      [record.unitCode, record.plantCode, record.unitName, record.plantName, record.location].join(
+        '\t',
+      ),
+      record,
+    ]),
+  );
+  // The units of a plant repeat its name and place.
+  const read = new Map<string, string[][]>();
+  const waysOf = (name: string | null) => {
+    const ways = read.get(name ?? '') ?? waysToWrite(name ?? '');
+    read.set(name ?? '', ways);
+    return ways;
+  };
+  return [...distinct.values()].map((record) => {
+    const unit = waysOf(record.unitName);
+    const plant = waysOf(record.plantName);
+    return {
+      record,
+      placeWords: waysOf(record.location).flat(),
+      plantKeys: plant.map((words) => words.join('')),
+      unitKeys: unit.map((words) => words.join('')),
+      words: [...unit, ...plant].flat(),
+    };
+  });
+}
+
+/** What units of one plant share: the plant's name up to the part that numbers it, and the country. */
+function plantOf(record: UnitRecord): string {
+  const words = normalizeName(record.plantName ?? nameOf(record)).split(' ');
+  const isOfUnit = (word: string) => UNIT_NUMBER.test(word) || WORD_FOR_UNIT.test(word);
+  while (words.length > 1 && isOfUnit(words.at(-1) as string)) words.pop();
+  const country = record.area ? areaByEic(record.area)?.country : undefined;
+  return `${words.join(' ')}\t${country ?? ''}`;
+}
+
+function canProduce(record: UnitRecord): boolean {
+  return !isPlantOnly(record) && record.status !== 'CANCELLED';
+}

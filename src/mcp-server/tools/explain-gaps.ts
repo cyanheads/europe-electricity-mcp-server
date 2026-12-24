@@ -1,0 +1,141 @@
+/**
+ * @fileoverview Finds the announced data problems that may explain a gap in an answer (R20).
+ * @module mcp-server/tools/explain-gaps
+ */
+
+import type { Context } from '@cyanheads/mcp-ts-core';
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { AREAS } from '@/data/areas.generated.js';
+import { DATASETS } from '@/data/datasets.js';
+import type { AreaCoverage } from '@/mcp-server/tools/envelope.js';
+import { getServices } from '@/services/app-services.js';
+import { formatLocal } from '@/services/time/zones.js';
+import type { AreaRecord, CoverageEntry, KnownIssue, Span } from '@/services/types.js';
+
+const REPORTED_WITHIN_MS = 7 * 86_400_000;
+
+/** Whether any series lacks a value that was due. Only then is the list of problems worth reading. */
+export function hasMissingGap(entries: readonly CoverageEntry[]): boolean {
+  return entries.some(({ gaps }) => gaps.some(({ state }) => state === 'missing'));
+}
+
+/**
+ * The issues for each entry, in the order of `coverage`: first those whose title names a day of the gap, then the newest
+ * report. When the list can't be read, a note says so instead.
+ */
+export async function explainGaps(
+  ctx: Context,
+  coverage: readonly AreaCoverage[],
+): Promise<{ issues: KnownIssue[][]; notes: string[] }> {
+  let known: KnownIssue[];
+  try {
+    known = await getServices().knownIssues.list(ctx.signal);
+  } catch (error) {
+    if (!(error instanceof McpError) || error.data?.reason !== 'issues_unavailable') throw error;
+    return {
+      issues: [],
+      notes: [
+        "The platform's list of known problems could not be read, so the gaps come without an explanation.",
+      ],
+    };
+  }
+  const issues = known
+    .toSorted((a, b) => b.reported.localeCompare(a.reported))
+    .map((issue) => ({ issue, about: subjectOf(issue) }));
+  return {
+    issues: coverage.map(({ area, entry, zone }) => {
+      const gaps = entry.gaps.flatMap(({ span, state }) =>
+        state === 'missing' ? daysOf(span, zone) : [],
+      );
+      const number = foldNumber(DATASETS[entry.dataset].number);
+      const fitting = issues.filter(
+        ({ about, issue }) =>
+          number !== '' &&
+          about.numbers.has(number) &&
+          (about.countries.size === 0 || about.countries.has(area.country)) &&
+          gaps.some((gap) => mayExplain(gap, about.days, issue.reported)),
+      );
+      const namesTheDay = ({ about: { days } }: (typeof issues)[number]) =>
+        days !== undefined &&
+        (days.last !== undefined || gaps.some(({ first }) => days.first >= first));
+      return [...fitting.filter(namesTheDay), ...fitting.filter((each) => !namesTheDay(each))].map(
+        ({ issue }) => issue,
+      );
+    }),
+    notes: [],
+  };
+}
+
+/** Dates as `2026-12-19`, both included. */
+interface Days {
+  first: string;
+  last: string;
+}
+
+/** Without an end: the issue names only the day it began. */
+type IssueDays = Omit<Days, 'last'> & Partial<Pick<Days, 'last'>>;
+
+function daysOf({ from, to }: Span, zone: string): Days {
+  return {
+    first: formatLocal(from, zone).slice(0, 10),
+    last: formatLocal(to - 1, zone).slice(0, 10),
+  };
+}
+
+/** The days in an issue's title decide. Without any, it can be about a gap that ended at most a week before the report. */
+function mayExplain(gap: Days, days: IssueDays | undefined, reported: string): boolean {
+  if (days) return days.first <= gap.last && (days.last === undefined || days.last >= gap.first);
+  return Date.parse(reported) - Date.parse(gap.last) <= REPORTED_WITHIN_MS;
+}
+
+/** What an issue is about: datasets by number, countries of the areas in its title, else in its text, and days in its title. */
+function subjectOf({ text, title }: KnownIssue): {
+  countries: Set<string>;
+  days?: IssueDays;
+  numbers: Set<string>;
+} {
+  const numbers = `${title} ${text}`.match(/\d+\.\d+\.[A-Z](?:[&_,]+[A-Z])*/g) ?? [];
+  const inTitle = countriesIn(title);
+  const days = daysIn(title);
+  return {
+    numbers: new Set(numbers.map(foldNumber)),
+    countries: inTitle.size > 0 ? inTitle : countriesIn(text),
+    ...(days && { days }),
+  };
+}
+
+/** `[19.12.2026] …` is one day, `… 15.09.2026 to 15.10.2026` a range, and `… since 17.12.2026` has no end. */
+function daysIn(title: string): IssueDays | undefined {
+  const dates = [...title.matchAll(/(?<!\d)(\d{2})[./](\d{2})[./](\d{4})(?!\d)/g)]
+    .map(([, day, month, year]) => `${year}-${month}-${day}`)
+    .sort();
+  const [first] = dates;
+  if (first === undefined) return;
+  const isOpen = dates.length === 1 && /\b(?:since|from)\b/i.test(title);
+  return isOpen ? { first } : { first, last: dates.at(-1) as string };
+}
+
+/** `16.1.B&C`, as announcements write it, and `16.1.B_C`, as file names do, are one number. */
+function foldNumber(number: string): string {
+  return number.replace(/[&_,]/g, '');
+}
+
+function countriesIn(text: string): Set<string> {
+  return new Set(
+    areaWords.filter(({ pattern }) => pattern.test(text)).map(({ area }) => area.country),
+  );
+}
+
+/**
+ * Names match in any case, codes only as written. One of two letters counts where it is marked as a code, as in `BZN|IE(SEM)`
+ * or `[DK]`: "our IT team" and "10 AM" are about no country.
+ */
+const areaWords = AREAS.flatMap((area: AreaRecord) => [
+  { area, pattern: wordPattern(area.name, 'i') },
+  { area, pattern: wordPattern(area.code, '', area.code.length === 2 ? '(?<=[|([/] ?)' : '') },
+]);
+
+function wordPattern(word: string, flags = '', before = ''): RegExp {
+  const literal = RegExp.escape(word).replaceAll('_', '[-_ (]');
+  return new RegExp(`${before}(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, `u${flags}`);
+}

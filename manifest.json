@@ -22,8 +22,12 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production",
+        "CANVAS_PROVIDER_TYPE": "none",
         "ENTSOE_EMAIL": "${user_config.ENTSOE_EMAIL}",
-        "ENTSOE_PASSWORD": "${user_config.ENTSOE_PASSWORD}"
+        "ENTSOE_PASSWORD": "${user_config.ENTSOE_PASSWORD}",
+        "EUROGRID_CACHE_DIR": "${user_config.EUROGRID_CACHE_DIR}",
+        "EUROGRID_CACHE_MAX_MB": "${user_config.EUROGRID_CACHE_MAX_MB}",
+        "EUROGRID_CLAMP_LIMITS": "${user_config.EUROGRID_CLAMP_LIMITS}"
       }
     }
   },
@@ -33,7 +37,6 @@
     }
   },
   "tools_generated": true,
-  "prompts_generated": true,
   "user_config": {
     "ENTSOE_EMAIL": {
       "title": "Transparency Platform email",
@@ -47,6 +50,28 @@
       "type": "string",
       "sensitive": true,
       "required": true
+    },
+    "EUROGRID_CACHE_DIR": {
+      "title": "Cache directory",
+      "description": "Absolute path of the directory for downloaded data; a leading ~/ is expanded. Leave blank for the operating system's cache directory.",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    "EUROGRID_CACHE_MAX_MB": {
+      "title": "Cache size in MB",
+      "description": "Size above which the data used longest ago is deleted, at least 512.",
+      "type": "number",
+      "required": false,
+      "default": 2048,
+      "min": 512
+    },
+    "EUROGRID_CLAMP_LIMITS": {
+      "title": "Lower large limits",
+      "description": "On, a limit above a tool's cap is lowered to the cap and the answer says so. Off, the call is rejected.",
+      "type": "boolean",
+      "required": false,
+      "default": true
     }
   }
 }

@@ -1,0 +1,14 @@
+{
+  "source": ["2026_07_EnergyPrices_12.1.D_r3.1"],
+  "common": {
+    "area": "DK1",
+    "column": "price",
+    "currency": "EUR",
+    "minutes": 15,
+    "start": "2026-07-01T22:00Z"
+  },
+  "items": [
+    { "item": "day_ahead", "values": [167.37, 163.91, 162.09, 151.45] },
+    { "item": "day_ahead:2", "values": [167.369995, 163.910004, 162.089996, 151.449997] }
+  ]
+}

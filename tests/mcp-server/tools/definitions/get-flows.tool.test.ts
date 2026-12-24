@@ -1,0 +1,607 @@
+/**
+ * @fileoverview Flows and schedules across an area's borders: signs, totals, which neighbours are listed, and borders that
+ * are late, new or filed in one direction.
+ * @module tests/mcp-server/tools/definitions/get-flows
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { dataframeQuery } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
+import { getFlows } from '@/mcp-server/tools/definitions/get-flows.tool.js';
+import {
+  eicOf,
+  publishedFlows,
+  publishedNetPositions,
+} from '../../../fixtures/published/read-published.js';
+import type { SeedSeries } from '../../../helpers/seed-cache.js';
+import { missingFromText } from '../../../helpers/surfaces.js';
+import { useTools } from '../../../helpers/use-tools.js';
+
+type Values = readonly (number | null)[];
+const times = (count: number, value: number | null) => Array<number | null>(count).fill(value);
+
+/** Hourly power from one area to another. */
+const flow = (from: string, to: string, start: string, values: Values): SeedSeries => ({
+  area: eicOf(from),
+  column: 'flow',
+  dataset: 'flows',
+  minutes: 60,
+  partner: eicOf(to),
+  start,
+  values,
+});
+/** Both directions of a border. */
+const border = (from: string, to: string, start: string, out: Values, back: Values) => [
+  flow(from, to, start, out),
+  flow(to, from, start, back),
+];
+const scheduled = (
+  column: 'day_ahead' | 'total',
+  from: string,
+  to: string,
+  values: Values,
+): SeedSeries => ({
+  ...flow(from, to, '2026-12-22T23:00Z', values),
+  column,
+  dataset: 'schedules',
+});
+const codesOf = (data: { borders: { code: string }[] }) => data.borders.map(({ code }) => code);
+
+describe('France and Great Britain in July 2026, as published', () => {
+  const tools = useTools({ series: publishedFlows() }, { now: '2026-12-24T05:00Z' });
+  const july = { from: '2026-07-01T00:00Z', to: '2026-08-01T00:00Z' };
+
+  it('share one border, which holds the three cables without listing them (T11)', async () => {
+    const answer = await tools.call(getFlows, { area: 'France', ...july, limit: 744 });
+    const { data } = answer;
+    expect(data).toMatchObject({ outcome: 'complete', counterpart_level: 'country' });
+    expect(data.borders).toEqual([
+      {
+        code: 'UK',
+        name: 'United Kingdom',
+        export_mwh: 2286329.9,
+        import_mwh: 5442.4,
+        net_mwh: 2280887.5,
+        hours_exporting: 740,
+        hours_importing: 4,
+        peak_export: { value: 4082.9, start: '2026-07-08T20:00:00+02:00' },
+        peak_import: { value: 1857.6, start: '2026-07-02T06:00:00+02:00' },
+        newest: { start: '2026-08-01T01:00:00+02:00', net_mw: expect.any(Number) },
+      },
+    ]);
+    expect(data.net_position).toEqual({
+      net_mwh: 2280887.5,
+      mean_mw: 3065.7,
+      method: 'sum_of_borders',
+    });
+    expect(answer.text).not.toContain('IFA');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it.each([
+    ['GB-IFA', 'GB_IFA', 1184453, 1963.8],
+    ['GB_IFA2', 'GB_IFA2', 560450.9, 2189.6],
+    ['GB ElecLink', 'GB_ElecLink', 541426, 1289],
+    ['Great Britain', 'GB', 2286329.9, 5442.4],
+  ])('have the flow of %s on its own when it is named', async (counterpart, code, out, back) => {
+    const { data } = await tools.call(getFlows, { area: 'FR', counterpart, ...july, limit: 0 });
+    expect(data.counterpart_level).toBe('price_zone');
+    expect(data.borders).toMatchObject([{ code, export_mwh: out, import_mwh: back }]);
+    // The net of one border isn't the country's position.
+    expect(data.net_position).toBeNull();
+  });
+
+  it('are seen from the other side with the signs turned', async () => {
+    const { data } = await tools.call(getFlows, { area: 'Great Britain', ...july, limit: 0 });
+    expect(data.counterpart_level).toBe('price_zone');
+    expect(data.borders).toMatchObject([
+      {
+        code: 'FR',
+        export_mwh: 5442.4,
+        import_mwh: 2286329.9,
+        net_mwh: -2280887.5,
+        hours_exporting: 4,
+        hours_importing: 740,
+      },
+    ]);
+  });
+
+  it('add up by day over all borders', async () => {
+    const { data } = await tools.call(getFlows, {
+      area: 'France',
+      counterpart: 'total',
+      from: '2026-07',
+      to: '2026-07',
+      resolution: 'day',
+    });
+    expect(data.rows).toHaveLength(31);
+    // The first two hours of 1 July in Paris belong to June in UTC, whose file isn't there.
+    expect(data.rows[0]).toEqual({
+      counterpart: 'total',
+      start: '2026-07-01T00:00:00+02:00',
+      net_mw: 3401.4,
+      export_mw: 3401.4,
+      import_mw: 0,
+      unreported_intervals: 2,
+    });
+    expect(data.rows[30]).toEqual({
+      counterpart: 'total',
+      start: '2026-07-31T00:00:00+02:00',
+      net_mw: 2219.5,
+      export_mw: 2243.1,
+      import_mw: 23.7,
+    });
+  });
+});
+
+describe('the borders of a country', () => {
+  // France has reported up to 04:00Z. Belgium is two hours behind.
+  const START = '2026-12-23T04:00Z';
+  const both = (from: string, to: string, out: number, back: number) =>
+    border(from, to, START, times(24, out), times(24, back));
+  const tools = useTools(
+    {
+      series: [
+        ...both('FR', 'DE', 800, 100),
+        // The same border again, by price zone and control area.
+        ...both('FR', 'DE_LU', 800, 100),
+        ...both('FR', 'DE_Amprion', 500, 60),
+        ...border(
+          'FR',
+          'ES',
+          START,
+          [...times(12, 500), ...times(12, 0)],
+          [...times(12, 0), ...times(12, 900)],
+        ),
+        ...border('FR', 'BE', START, times(22, 50), times(22, 0)),
+        // Slovenia's border is filed in one direction.
+        flow('HR', 'SI', START, times(24, 130)),
+        ...both('HR', 'HU', 20, 70),
+        // Norway is listed as a country by Denmark, and only by zone by Sweden and the Netherlands.
+        ...both('DK', 'NO', 11, 1),
+        ...both('SE4', 'DE_LU', 33, 3),
+        ...both('NL', 'NO2', 44, 4),
+        ...both('NL', 'BE', 5, 8),
+        // A zone, and one of the cables inside it.
+        ...both('DK1', 'GB', 90, 0),
+        ...both('DK1', 'GB_IFA', 60, 0),
+        // A link that opened on 10 December.
+        ...border('PL', 'CZ', '2026-12-08T23:00Z', times(48, 100), times(48, 0)),
+        ...border('PL', 'LT', '2026-12-10T00:00Z', times(23, 40), times(23, 0)),
+        ...border('DK1', 'DE_AT_LU', '2018-09-29T22:00Z', times(24, 100), times(24, 0)),
+        ...border('DK1', 'DE_LU', '2018-09-30T22:00Z', times(24, 300), times(24, 0)),
+        ...border('DE', 'FR', '2018-09-29T22:00Z', times(48, 70), times(48, 10)),
+        ...border('DE_LU', 'FR', '2018-09-30T22:00Z', times(24, 70), times(24, 20)),
+      ],
+    },
+    { canvas: true, now: '2026-12-24T05:00Z' },
+  );
+
+  it('say whether it exports now, and to whom', async () => {
+    const answer = await tools.call(getFlows, { area: 'France' });
+    const { data } = answer;
+    expect(data.window).toEqual({
+      from: '2026-12-23T05:00:00+01:00',
+      to: '2026-12-24T05:00:00+01:00',
+    });
+    // 700 to Germany, 50 to Belgium and 900 from Spain, in the newest hour that all three have.
+    expect(data.latest).toEqual({ start: '2026-12-24T02:00:00+01:00', net_mw: -150 });
+    expect(data.borders).toEqual([
+      {
+        code: 'DE',
+        name: 'Germany',
+        export_mwh: 19200,
+        import_mwh: 2400,
+        net_mwh: 16800,
+        hours_exporting: 24,
+        hours_importing: 0,
+        peak_export: { value: 700, start: '2026-12-23T05:00:00+01:00' },
+        newest: { start: '2026-12-24T04:00:00+01:00', net_mw: 700 },
+      },
+      {
+        code: 'BE',
+        name: 'Belgium',
+        export_mwh: 1100,
+        import_mwh: 0,
+        net_mwh: 1100,
+        hours_exporting: 22,
+        hours_importing: 0,
+        peak_export: { value: 50, start: '2026-12-23T05:00:00+01:00' },
+        unreported_intervals: 2,
+        newest: { start: '2026-12-24T02:00:00+01:00', net_mw: 50 },
+      },
+      {
+        code: 'ES',
+        name: 'Spain',
+        export_mwh: 6000,
+        import_mwh: 10800,
+        net_mwh: -4800,
+        hours_exporting: 12,
+        hours_importing: 12,
+        peak_export: { value: 500, start: '2026-12-23T05:00:00+01:00' },
+        peak_import: { value: 900, start: '2026-12-23T17:00:00+01:00' },
+        newest: { start: '2026-12-24T04:00:00+01:00', net_mw: -900 },
+      },
+    ]);
+    // 22 hours of Germany and Belgium, and of Spain 12 exporting and 10 importing.
+    expect(data.net_position).toEqual({
+      net_mwh: 13500,
+      mean_mw: 613.6,
+      method: 'sum_of_borders',
+    });
+    expect(data.notes).toEqual([
+      'Figures over all borders leave out 2 of 24 intervals, in which a border has no net flow. Intervals without one: BE (2).',
+    ]);
+    expect(data.outcome).toBe('partial');
+    expect(
+      data.coverage.map(({ area, intervals_present }: Record<string, unknown>) => [
+        area,
+        intervals_present,
+      ]),
+    ).toEqual([
+      ['BE', 22],
+      ['DE', 24],
+      ['ES', 24],
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('come in rows by start and then by code, positive when power leaves', async () => {
+    const { data, text } = await tools.call(getFlows, { area: 'FR', limit: 3 });
+    const start = '2026-12-23T05:00:00+01:00';
+    expect(data.rows).toEqual([
+      { counterpart: 'BE', start, net_mw: 50, export_mw: 50, import_mw: 0 },
+      { counterpart: 'DE', start, net_mw: 700, export_mw: 800, import_mw: 100 },
+      { counterpart: 'ES', start, net_mw: 500, export_mw: 500, import_mw: 0 },
+    ]);
+    expect(data.total_rows).toBe(70);
+    expect(text).toContain(`| DE | ${start} | 700 | 800 | 100 |`);
+    const last = await tools.call(getFlows, { area: 'FR', offset: 69 });
+    expect(last.data.rows).toEqual([
+      {
+        counterpart: 'ES',
+        start: '2026-12-24T04:00:00+01:00',
+        net_mw: -900,
+        export_mw: 0,
+        import_mw: 900,
+      },
+    ]);
+  });
+
+  it('make one row per interval with "total", for the intervals that all of them reported', async () => {
+    const answer = await tools.call(getFlows, { area: 'FR', counterpart: ' Total ' });
+    const { data } = answer;
+    expect(data.total_rows).toBe(22);
+    expect(data.rows[0]).toEqual({
+      counterpart: 'total',
+      start: '2026-12-23T05:00:00+01:00',
+      net_mw: 1250,
+      export_mw: 1350,
+      import_mw: 100,
+    });
+    expect(data.rows[21]).toMatchObject({ start: '2026-12-24T02:00:00+01:00', net_mw: -150 });
+    expect(codesOf(data)).toEqual(['DE', 'BE', 'ES']);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('page through every row once', async () => {
+    const whole = await tools.call(getFlows, { area: 'FR', limit: 70 });
+    expect(whole.data).not.toHaveProperty('next_offset');
+    const first = await tools.call(getFlows, { area: 'FR', limit: 40 });
+    const second = await tools.call(getFlows, {
+      area: 'FR',
+      ...first.data.window,
+      offset: first.data.next_offset,
+    });
+    expect([...first.data.rows, ...second.data.rows]).toEqual(whole.data.rows);
+    const past = await tools.call(getFlows, { area: 'FR', offset: 70 });
+    expect(past.data).toMatchObject({
+      rows: [],
+      notice: 'offset 70 is past the end: there are 70 rows.',
+    });
+  });
+
+  it('go to a table at published resolution', async () => {
+    const answer = await tools.call(getFlows, {
+      area: 'FR',
+      counterpart: 'Spain',
+      resolution: 'day',
+      limit: 0,
+      stage: true,
+    });
+    expect(answer.data.staged.row_count).toBe(24);
+    expect(missingFromText(answer)).toEqual([]);
+    const { data } = await tools.call(dataframeQuery, {
+      sql: `select * exclude (start_utc) from ${answer.data.staged.table} order by start_utc desc limit 1`,
+    });
+    expect(data.rows).toEqual([
+      {
+        start_local: '2026-12-24T04:00:00+01:00',
+        counterpart: 'ES',
+        net_mw: -900,
+        export_mw: 0,
+        import_mw: 900,
+      },
+    ]);
+  });
+
+  it('give no net for a border filed in one direction, and say that the other is not zero', async () => {
+    const answer = await tools.call(getFlows, { area: 'Croatia', limit: 2 });
+    const { data } = answer;
+    expect(data.borders).toEqual([
+      expect.objectContaining({ code: 'HU', net_mwh: -1200, peak_import: expect.anything() }),
+      { code: 'SI', name: 'Slovenia', export_mwh: 3120, unreported_intervals: 24 },
+    ]);
+    expect(data).toMatchObject({ latest: null, net_position: null });
+    expect(data.rows[1]).toEqual({
+      counterpart: 'SI',
+      start: '2026-12-23T05:00:00+01:00',
+      export_mw: 130,
+    });
+    expect(data.notes).toEqual([
+      'One direction is missing for SI (exports only), so there is no net flow. The missing direction is not zero.',
+      'Figures over all borders leave out 24 of 24 intervals, in which a border has no net flow. Intervals without one: SI (24).',
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('count a new link in the total from the day it opened', async () => {
+    const { data } = await tools.call(getFlows, {
+      area: 'PL',
+      from: '2026-12-09',
+      to: '2026-12-10',
+      limit: 0,
+    });
+    // 48 hours at 100, and 23 at 40.
+    expect(data.net_position).toMatchObject({ net_mwh: 5720 });
+    expect(data.notes).toContain(
+      'Figures over all borders include these only from their first day with values: LT from 2026-12-10T01:00:00+01:00.',
+    );
+  });
+
+  it.each([
+    ['France', 'Germany', 'country', ['DE'], undefined],
+    ['France', 'DE-LU', 'price_zone', ['DE_LU'], undefined],
+    ['France', 'DE_Amprion', 'control_area', ['DE_Amprion'], undefined],
+    [
+      'SE4',
+      'Germany',
+      'price_zone',
+      ['DE_LU'],
+      'Germany is read as DE_LU: borders of SE4 are published by price zone.',
+    ],
+    [
+      'Denmark',
+      'NO2',
+      'country',
+      ['NO'],
+      'NO2 is read as Norway, all of it: borders of DK are published by country. For NO2 alone pass a price zone as area.',
+    ],
+    [
+      'Netherlands',
+      'Norway',
+      'price_zone',
+      ['NO2'],
+      'Norway is read as NO2: borders of NL are published by price zone.',
+    ],
+    [
+      'Netherlands',
+      undefined,
+      'country',
+      ['NO2', 'BE'],
+      'Listed by zone or control area, because nothing is published by country: NO2 (Southern Norway).',
+    ],
+    [
+      'France',
+      'Portugal',
+      'country',
+      [],
+      'No border between France and Portugal is published. France has: DE, ES, BE.',
+    ],
+  ])(
+    'of %s with counterpart %s are listed by %s',
+    async (area, counterpart, level, codes, note) => {
+      const { data } = await tools.call(getFlows, { area, counterpart, limit: 0 });
+      expect(data.counterpart_level).toBe(level);
+      expect(codesOf(data)).toEqual(codes);
+      if (note) expect(data.notes).toEqual([note]);
+      else expect(data.notes).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['Denmark', 'NO2', 'NO2 is read as Norway, all of it'],
+    ['SE4', 'Germany', 'Germany is read as DE_LU'],
+  ])('of %s say how %s is read also while a file is loading', async (area, counterpart, text) => {
+    const call = { area, counterpart, from: '2026-11-30', to: '2026-12-23', limit: 0 };
+    tools.setFile({ dataset: 'flows', period: '2026-11' }, 'loading');
+    const { data } = await tools.call(getFlows, call);
+    expect(data.outcome).toBe('loading');
+    expect(data.notes).toEqual([expect.stringContaining(text)]);
+    // Whether a border is published at all isn't known yet.
+    const none = await tools.call(getFlows, { ...call, area: 'FR', counterpart: 'Portugal' });
+    expect(none.data.notes).toEqual([]);
+  });
+
+  it('of a price zone leave out a neighbour that lies inside another listed one', async () => {
+    const { data } = await tools.call(getFlows, { area: 'DK1', limit: 0 });
+    expect(codesOf(data)).toEqual(['GB']);
+    expect(data.net_position).toMatchObject({ net_mwh: 2160 });
+  });
+
+  it('refuse a counterpart that is no area, with near names', async () => {
+    const { error } = await tools.call(getFlows, { area: 'FR', counterpart: 'Spian' });
+    expect(error?.reason).toBe('area_not_found');
+    expect(error?.message).toBe('No area matches "Spian" (closest: Spain).');
+    expect(error?.hint).toContain('eurogrid_list_reference');
+  });
+
+  it('go from the old German zone to the new one on 1 October 2018, seen from a neighbour', async () => {
+    const window = { from: '2018-09-30', to: '2018-10-01' };
+    const answer = await tools.call(getFlows, { area: 'DK1', ...window, limit: 0 });
+    expect(answer.data.coverage).toMatchObject([
+      { area: 'DE_AT_LU', outcome: 'complete', intervals_expected: 24 },
+      { area: 'DE_LU', outcome: 'complete', intervals_expected: 24 },
+    ]);
+    expect(answer.data.net_position).toMatchObject({ net_mwh: 9600 });
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('cover Germany by name on both days, and DE-LU by its code from the second on', async () => {
+    const window = { from: '2018-09-30', to: '2018-10-01', limit: 0 };
+    const country = await tools.call(getFlows, { area: 'Germany', ...window });
+    expect(country.data.borders).toMatchObject([{ code: 'FR', export_mwh: 3360, import_mwh: 480 }]);
+    expect(country.data.coverage).toMatchObject([{ intervals_expected: 48, outcome: 'complete' }]);
+
+    const zone = await tools.call(getFlows, { area: 'DE-LU', ...window });
+    expect(zone.data.borders).toMatchObject([
+      { code: 'FR', export_mwh: 1680, import_mwh: 480 },
+      { code: 'DK1', export_mwh: 0, import_mwh: 7200 },
+    ]);
+    expect(zone.data.coverage).toMatchObject([
+      { area: 'DK1', intervals_expected: 24, outcome: 'complete' },
+      { area: 'FR', intervals_expected: 24, outcome: 'complete' },
+    ]);
+    expect(zone.data.notes).toEqual([
+      'DE_LU (Germany-Luxembourg) has data for "Physical flows across borders" only from 2018-10-01.',
+      'For other dates ask for "Germany".',
+    ]);
+  });
+
+  it('are none for an area without any published', async () => {
+    const { data } = await tools.call(getFlows, { area: 'Cyprus' });
+    expect(data).toMatchObject({
+      outcome: 'not_reported',
+      latest: null,
+      net_position: null,
+      borders: [],
+      rows: [],
+    });
+  });
+});
+
+describe('scheduled trade', () => {
+  const position = (area: string, column: 'day_ahead' | 'total', value: number): SeedSeries => ({
+    area: eicOf(area),
+    column,
+    dataset: 'net_positions',
+    minutes: 60,
+    start: '2026-12-22T23:00Z',
+    values: times(24, value),
+  });
+  const tools = useTools(
+    {
+      series: [
+        scheduled('day_ahead', 'AT', 'DE', times(24, 300)),
+        scheduled('day_ahead', 'DE', 'AT', times(24, 1000)),
+        scheduled('total', 'AT', 'DE', times(24, 410)),
+        scheduled('total', 'DE', 'AT', times(24, 900)),
+        position('AT', 'day_ahead', -650),
+        position('AT', 'total', -480),
+        scheduled('total', 'GR', 'BG', times(24, 60)),
+        scheduled('total', 'BG', 'GR', times(24, 15)),
+        ...publishedNetPositions(),
+        {
+          ...scheduled('day_ahead', 'NO1', 'NO2', times(1, 1)),
+          start: '2026-07-07T10:00Z',
+        },
+        { ...scheduled('total', 'NO1', 'NO2', times(1, 1)), start: '2026-07-07T10:00Z' },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+  const day = { from: '2026-12-23', to: '2026-12-23' };
+
+  it.each([
+    ['scheduled_day_ahead', -700, -15600, -650],
+    ['scheduled total', -490, -11520, -480],
+  ])(
+    'has the net position as published, not the sum of the borders (%s)',
+    async (basis, net, energy, mean) => {
+      const answer = await tools.call(getFlows, { area: 'Austria', basis, ...day });
+      const { data } = answer;
+      expect(data.rows[0]).toMatchObject({ counterpart: 'DE', net_mw: net });
+      expect(data.net_position).toEqual({ net_mwh: energy, mean_mw: mean, method: 'published' });
+      expect(data.coverage).toMatchObject([
+        { area: 'DE', dataset: 'schedules', outcome: 'complete' },
+        { area: 'AT', dataset: 'net_positions', outcome: 'complete' },
+      ]);
+      expect(missingFromText(answer)).toEqual([]);
+    },
+  );
+
+  it('keeps the net positions of Southeastern Norway in both of their resolutions apart (T10)', async () => {
+    const hour = { area: 'NO1', from: '2026-07-07T10:00Z', to: '2026-07-07T11:00Z', limit: 0 };
+    const dayAhead = await tools.call(getFlows, { ...hour, basis: 'scheduled_day_ahead' });
+    const total = await tools.call(getFlows, { ...hour, basis: 'scheduled_total' });
+    // Published as -1,308.175 and -1,306.5.
+    expect(dayAhead.data.net_position).toMatchObject({ mean_mw: -1308.2, method: 'published' });
+    expect(total.data.net_position).toMatchObject({ mean_mw: -1306.5, method: 'published' });
+  });
+
+  it('adds up the borders where no net position is published, and says so', async () => {
+    const { data } = await tools.call(getFlows, {
+      area: 'Greece',
+      basis: 'scheduled_total',
+      ...day,
+      limit: 0,
+    });
+    // The day in Athens began an hour before the schedules do.
+    expect(data.net_position).toMatchObject({ net_mwh: 1035, method: 'sum_of_borders' });
+    expect(data.notes).toContain(
+      'No net position is published for Greece in this window, so net_position adds up the borders.',
+    );
+  });
+
+  it('names a basis that works where this one has nothing', async () => {
+    const { data } = await tools.call(getFlows, {
+      area: 'Greece',
+      basis: 'scheduled_day_ahead',
+      ...day,
+    });
+    expect(data.outcome).toBe('not_reported');
+    expect(data.notes).toContain(
+      'Nothing is published for Greece with basis "scheduled_day_ahead". Call again with basis "scheduled_total" or "physical".',
+    );
+    const again = await tools.call(getFlows, { area: 'Greece', basis: 'scheduled_total', ...day });
+    expect(again.data.borders).toMatchObject([{ code: 'BG', net_mwh: 1035 }]);
+  });
+});
+
+describe('limits', () => {
+  const tools = useTools(
+    {
+      series: [
+        ...border('FR', 'ES', '2025-01-01T00:00Z', times(4100, 5), times(4100, 1)),
+        ...border('FR', 'BE', '2025-01-01T00:00Z', times(4100, 7), times(4100, 2)),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('are 8,000 rows, to which a larger limit is lowered', async () => {
+    vi.stubEnv('EUROGRID_CLAMP_LIMITS', 'true');
+    const call = { area: 'FR', from: '2025-01-02', to: '2025-06-30' };
+    const at = await tools.call(getFlows, { ...call, limit: 8000 });
+    expect(at.data.rows).toHaveLength(8000);
+    expect(at.data.notice ?? '').not.toContain('lowered');
+    const past = await tools.call(getFlows, { ...call, limit: 8001 });
+    expect(past.data.rows).toHaveLength(8000);
+    expect(past.data.notice).toContain('limit 8001 was lowered to 8000');
+
+    vi.stubEnv('EUROGRID_CLAMP_LIMITS', 'false');
+    const refused = await tools.call(getFlows, { ...call, limit: 8001 });
+    expect(refused.error?.message).toContain('8000');
+  });
+
+  it('are 366 days', async () => {
+    const year = { area: 'FR', from: '2025-01-01', to: '2026-01-01', limit: 0 };
+    const at = await tools.call(getFlows, year);
+    expect(at.error).toBeUndefined();
+    const past = await tools.call(getFlows, { ...year, to: '2026-01-02' });
+    expect(past.error?.reason).toBe('window_too_long');
+    expect(past.error?.hint).toContain('from 2025-01-01 to 2026-01-01');
+  });
+});
