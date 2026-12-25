@@ -74,6 +74,7 @@ import type {
   Eic,
   FileKey,
   NoticeVersion,
+  Segment,
   Span,
   StoredNotice,
 } from '@/services/types.js';
@@ -84,6 +85,14 @@ const MAX_DAYS = 92;
 const LIMIT = countLimit({ default: 25, cap: 1000 });
 const LIMIT_WITH_VERSIONS = 100;
 const LARGEST_UNITS = 25;
+const UNITS_LIMIT = countLimit({
+  default: LARGEST_UNITS,
+  cap: 5000,
+  name: 'units_limit',
+  noun: 'units',
+  describe: (past) =>
+    `Units to list in totals.largest_units. Default ${LARGEST_UNITS}; ${past}. 0 returns totals without largest_units. Generation only; no effect on transmission or offshore_grid.`,
+});
 /** Rows written out in one go. */
 const ROWS_PER_SLICE = 250;
 
@@ -197,7 +206,9 @@ const rowSchema = z
     segments: z
       .array(segmentSchema)
       .optional()
-      .describe('Those steps. One that runs past these months is cut there.'),
+      .describe(
+        'Steps overlapping the window, uncut at its edges (for one moment, the step in force and those after it). One that runs past the loaded UTC months is cut there.',
+      ),
     reason: z.string().optional().describe("Operator's reason, unchanged."),
     comment: z.string().optional().describe("Operator's comment, unchanged."),
     versions: z
@@ -259,10 +270,10 @@ export const searchOutages = tool('eurogrid_search_outages', {
       'Also return cancelled and withdrawn notices. They never count in totals.',
     ),
     include_segments: flagInput(
-      'Return each step of the capacity over time, not only the lowest value.',
+      'Return each capacity step overlapping the window (for one moment, the step in force and those after it), not only the lowest value.',
     ),
     include_versions: flagInput(
-      `Return each notice's earlier versions that changed something, and notices whose current version lies outside the window. Lowers the cap to ${LIMIT_WITH_VERSIONS} rows.`,
+      `Return each notice's earlier versions that changed something, and notices whose current version lies outside the window. A notice can have hundreds of versions, so pair with a small limit; lowers the cap to ${LIMIT_WITH_VERSIONS} rows.`,
     ),
     sort: choiceInput(
       ['largest', 'start', 'end', 'published'],
@@ -271,8 +282,9 @@ export const searchOutages = tool('eurogrid_search_outages', {
     ),
     limit: LIMIT.schema,
     offset: offsetInput,
+    units_limit: UNITS_LIMIT.schema,
     stage: flagInput(
-      "Also put every matching notice in a table for SQL with eurogrid_dataframe_query, one row each; start_utc and end_utc are the outage's start and expected end. segments is included only with include_segments, versions never.",
+      "Also put every matching notice in a table for SQL with eurogrid_dataframe_query, one row each; start_utc and end_utc are the outage's start and expected end. segments is included only with include_segments and keeps all steps across the loaded UTC months; versions never.",
     ),
   }),
   inputAliases: {
@@ -314,7 +326,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
           .array(unitLossSchema)
           .optional()
           .describe(
-            `Generation: the ${LARGEST_UNITS} units that lost most, by energy, or by capacity for one moment. A plant with a notice of its own is one entry with its units.`,
+            'Generation: the units that lost most, by energy, or by capacity for one moment, up to units_limit. A plant with a notice of its own is one entry with its units.',
           ),
       })
       .describe('Over every matching notice, not only this page.'),
@@ -358,6 +370,8 @@ export const searchOutages = tool('eurogrid_search_outages', {
       input.limit,
       input.include_versions ? LIMIT_WITH_VERSIONS : undefined,
     );
+    const { limit: unitsLimit, notice: unitsLowered } =
+      kind === 'generation' ? UNITS_LIMIT.apply(input.units_limit) : { limit: input.units_limit };
     const fuels = resolveFuelInput(input.fuels);
     const now = Math.floor(getServices().now() / 60) * 60;
     const datasets = DATASETS_OF[kind];
@@ -402,7 +416,13 @@ export const searchOutages = tool('eurogrid_search_outages', {
           ROWS_PER_SLICE,
         ),
         ctx.signal,
-        (chunk) => chunk.map((match) => rowOf(match, input, versions?.get(match.notice.instance))),
+        (chunk) =>
+          chunk.map((match) =>
+            rowOf(match, input, {
+              narrowSegments: true,
+              versions: versions?.get(match.notice.instance),
+            }),
+          ),
       );
       return {
         ensured,
@@ -489,11 +509,23 @@ export const searchOutages = tool('eurogrid_search_outages', {
         comment: 'VARCHAR',
       },
     });
+    const segmentsNotice =
+      input.include_segments &&
+      page.rows.some((row) => row.segments !== undefined && row.segments.length < row.segment_count)
+        ? 'segments leaves out steps outside the window. Pass a wider window for the rest.'
+        : undefined;
+    const unitsNotice =
+      totals && unitsLimit > 0 && totals.units.length > unitsLimit
+        ? `largest_units lists ${unitsLimit} of ${totals.units.length} units. For more, pass units_limit.`
+        : undefined;
     notify(
       ctx,
       loadingNotice(envelope),
       lowered,
+      unitsLowered,
       (isLoaded ? found.nothing : undefined) ?? pageNotice(page, input.offset, window),
+      unitsNotice,
+      segmentsNotice,
       unstaged,
     );
     return {
@@ -505,7 +537,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
           // A day whose file isn't there would read 0.
           ...(envelope.outcome === 'complete' &&
             totals.byDay.length > 1 && { by_day: totals.byDay }),
-          largest_units: totals.units.slice(0, LARGEST_UNITS),
+          largest_units: totals.units.slice(0, unitsLimit),
         }),
       },
       ...page,
@@ -679,8 +711,13 @@ function commonestComments(matches: readonly Match[]): string {
   return `The commonest comments of these, in the operators' words: ${commonest.map(([comment, n]) => `"${comment}" (${n})`).join('; ')}.`;
 }
 
-function rowOf(match: Match, input: Input, versions?: readonly NoticeVersion[]): Row {
+function rowOf(
+  match: Match,
+  input: Input,
+  options: { narrowSegments: boolean; versions?: readonly NoticeVersion[] | undefined },
+): Row {
   const { installed, lowest, notice, window, zone } = match;
+  const { narrowSegments, versions } = options;
   const left = lowest ?? undefined;
   const lost = unavailableMw(match);
   const local = (at: number) => formatLocal(at, zone);
@@ -701,6 +738,7 @@ function rowOf(match: Match, input: Input, versions?: readonly NoticeVersion[]):
         : { available_mw: left, installed_mw: installed, unavailable_mw: lost },
     offshore_grid: { wind_fed_in_mw: left, installed_wind_mw: installed },
   };
+  const steps = narrowSegments ? segmentsFor(notice.segments, window) : notice.segments;
   return {
     notice_id: notice.instance,
     version: notice.version,
@@ -721,7 +759,7 @@ function rowOf(match: Match, input: Input, versions?: readonly NoticeVersion[]):
       type: notice.type?.toLowerCase(),
       ...capacities[input.kind],
       segments: input.include_segments
-        ? notice.segments.map(([start, end, mw]) => ({ start: local(start), end: local(end), mw }))
+        ? steps.map(([start, end, mw]) => ({ start: local(start), end: local(end), mw }))
         : undefined,
       reason: notice.reason ?? undefined,
       comment: notice.comment ?? undefined,
@@ -745,6 +783,16 @@ function rowOf(match: Match, input: Input, versions?: readonly NoticeVersion[]):
   };
 }
 
+/**
+ * Steps shown on a reply row: those overlapping a range window, uncut at its edges, or for one moment the step in force and
+ * those after it.
+ */
+function segmentsFor(segments: readonly Segment[], { from, to }: Span): readonly Segment[] {
+  return from < to
+    ? segments.filter(([start, end]) => start < to && end > from)
+    : segments.filter(([, end]) => end > from);
+}
+
 /** Some notices list one asset twice, as `name/name`. */
 function once(joined: string | null): string | undefined {
   return joined?.replace(/^(.+?)(?:\/\1)+$/, '$1');
@@ -755,6 +803,6 @@ function stagedRows(matches: readonly Match[], input: Input): RowSource<Row> {
     start: Float64Array.from(matches, ({ notice, window }) => notice.start ?? window.from),
     end: Float64Array.from(matches, ({ notice, window }) => notice.end ?? window.to),
     has: () => true,
-    row: (i) => rowOf(matches[i] as Match, input),
+    row: (i) => rowOf(matches[i] as Match, input, { narrowSegments: false }),
   };
 }

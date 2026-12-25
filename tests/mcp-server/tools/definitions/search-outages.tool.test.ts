@@ -109,10 +109,59 @@ describe('published outages', () => {
     expect(missingFromText(answer)).toEqual([]);
   });
 
-  it('totals every unit by fuel, and names the 25 that lost most', async () => {
-    const { data } = await tools.call(searchOutages, { areas: ['France'], ...JULY, limit: 0 });
+  it('totals every unit by fuel, and names the 25 that lost most, with a notice for the rest', async () => {
+    const answer = await tools.call(searchOutages, { areas: ['France'], ...JULY, limit: 0 });
+    const { data } = answer;
     expect(data.totals.by_fuel).toMatchObject([{ fuel: 'nuclear', units: 30 }]);
     expect(data.totals.largest_units).toHaveLength(25);
+    expect(data.notice).toBe('largest_units lists 25 of 30 units. For more, pass units_limit.');
+    expect(missingFromText(answer)).toEqual([]);
+
+    // Raising units_limit returns every unit without a truncation notice.
+    const all = await tools.call(searchOutages, {
+      areas: ['France'],
+      ...JULY,
+      limit: 0,
+      units_limit: 50,
+    });
+    expect(all.data.totals.largest_units).toHaveLength(30);
+    expect(all.data.totals.by_fuel).toEqual(data.totals.by_fuel);
+    expect(all.data.totals.by_day).toEqual(data.totals.by_day);
+    expect(all.data.notice).toBeUndefined();
+    expect(missingFromText(all)).toEqual([]);
+
+    // Exact boundary and string form both return all 30 without a notice.
+    const exact = await tools.call(searchOutages, {
+      areas: ['France'],
+      ...JULY,
+      limit: 0,
+      units_limit: '30',
+    });
+    expect(exact.data.totals.largest_units).toHaveLength(30);
+    expect(exact.data.notice).toBeUndefined();
+
+    // Smaller units_limit truncates to that count and names it.
+    const ten = await tools.call(searchOutages, {
+      areas: ['France'],
+      ...JULY,
+      limit: 0,
+      units_limit: 10,
+    });
+    expect(ten.data.totals.largest_units).toHaveLength(10);
+    expect(ten.data.notice).toBe('largest_units lists 10 of 30 units. For more, pass units_limit.');
+    expect(missingFromText(ten)).toEqual([]);
+
+    // units_limit: 0 returns an empty list with no truncation notice.
+    const none = await tools.call(searchOutages, {
+      areas: ['France'],
+      ...JULY,
+      limit: 0,
+      units_limit: 0,
+    });
+    expect(none.data.totals.largest_units).toEqual([]);
+    expect(none.data.totals.by_fuel).toEqual(data.totals.by_fuel);
+    expect(none.data.notice).toBeUndefined();
+    expect(missingFromText(none)).toEqual([]);
   });
 
   it('gives the wording operators use when the words asked for find nothing', async () => {
@@ -1038,7 +1087,26 @@ describe('a search', () => {
       expect(data.rows[0].segments).toEqual([
         { start: '2026-12-22T01:00:00+01:00', end: '2026-12-26T01:00:00+01:00', mw: 200 },
       ]);
+      expect(data.rows[0].segment_count).toBe(1);
+      expect(data.notice).toBeUndefined();
       expect((await search({ areas: ['DE'], ...NOW })).data.rows[0]).not.toHaveProperty('segments');
+    });
+
+    it('keeps full version history and 100-row cap when include_versions and include_segments are combined', async () => {
+      const answer = await search({
+        areas: ['DE'],
+        ...NOW,
+        asset: 'Beta',
+        include_segments: true,
+        include_versions: true,
+        limit: 101,
+      });
+      expect(answer.data.rows[0].versions).toHaveLength(3);
+      expect(answer.data.rows[0].segments).toHaveLength(1);
+      expect(answer.data.notice).toBe(
+        'limit 101 was lowered to 100, the most rows this call returns.',
+      );
+      expect(missingFromText(answer)).toEqual([]);
     });
 
     it('returns the versions that changed something, with a text only where it changed', async () => {
@@ -1567,5 +1635,378 @@ describe('notices of other shapes', () => {
           '[{"start":"2026-12-21T02:00:00+02:00","end":"2026-12-28T02:00:00+02:00","mw":99.5}]',
       },
     ]);
+  });
+});
+
+describe('segments narrowed to the window and units_limit', () => {
+  const SEGMENTS_NOTICE = [
+    // Strictly before DE-LU 2026-12-10 (which is 2026-12-09T23:00Z .. 2026-12-10T23:00Z)
+    step('2026-12-08T00:00Z', '2026-12-09T12:00Z', 400),
+    // Ends exactly at window.from (excluded)
+    step('2026-12-09T12:00Z', '2026-12-09T23:00Z', 350),
+    // Straddles window.from (included uncut)
+    step('2026-12-09T22:00Z', '2026-12-10T06:00Z', 200),
+    // Strictly inside window (included)
+    step('2026-12-10T06:00Z', '2026-12-10T18:00Z', 100),
+    // Straddles window.to (included uncut)
+    step('2026-12-10T18:00Z', '2026-12-11T04:00Z', 250),
+    // Starts exactly at window.to (excluded)
+    step('2026-12-11T00:00Z', '2026-12-11T12:00Z', 300),
+    // Strictly after window.to (excluded)
+    step('2026-12-11T12:00Z', '2026-12-12T00:00Z', 450),
+  ];
+  const EXACT_BOUNDARY_SEGMENTS = [
+    // Ends at 2026-12-09T23:00Z (window.from) -> excluded
+    step('2026-12-09T00:00Z', '2026-12-09T23:00Z', 300),
+    // Inside window
+    step('2026-12-09T23:00Z', '2026-12-10T23:00Z', 150),
+    // Starts at 2026-12-10T23:00Z (window.to) -> excluded
+    step('2026-12-10T23:00Z', '2026-12-11T23:00Z', 350),
+  ];
+  const INSIDE_ONLY_SEGMENTS = [
+    step('2026-12-10T02:00Z', '2026-12-10T08:00Z', 50),
+    step('2026-12-10T08:00Z', '2026-12-10T14:00Z', 100),
+  ];
+
+  // 30 generation units so default units_limit (25) omits 5 units.
+  const manyUnits = Array.from({ length: 30 }, (_, i) =>
+    unit(`U-M${String(i + 1).padStart(2, '0')}`, `Multi ${i + 1}`, {
+      plantCode: `P-M${String(i + 1).padStart(2, '0')}`,
+      plantName: `Multi ${i + 1}`,
+      unitMw: 500 + i * 10,
+    }),
+  );
+  const manyNotices: SeedNotice[] = [
+    // Unit 1 has 7 segments across 5 days (3 overlap 2026-12-10).
+    generation('GEN-MULTI', SEGMENTS_NOTICE, {
+      assetCodes: 'U-M01',
+      assetNames: 'Multi 1',
+      published: sec('2026-12-09T00:00Z'),
+    }),
+    // Unit 2 has only segments strictly inside 2026-12-10 (highest MW loss so it sorts first).
+    generation('GEN-INSIDE', INSIDE_ONLY_SEGMENTS, {
+      assetCodes: 'U-M02',
+      assetNames: 'Multi 2',
+      published: sec('2026-12-10T00:00Z'),
+    }),
+    // Units 3..30 each have a single segment covering 2026-12-10.
+    ...Array.from({ length: 28 }, (_, i) =>
+      generation(`GEN-U${i + 3}`, [step('2026-12-09T23:00Z', '2026-12-10T23:00Z', 100 + i)], {
+        assetCodes: `U-M${String(i + 3).padStart(2, '0')}`,
+        assetNames: `Multi ${i + 3}`,
+        published: sec('2026-12-08T00:00Z'),
+      }),
+    ),
+    // Superseded notice whose earlier version had 3 segments across Dec 9-11.
+    generation('GEN-SUPER', [step('2026-12-20T00:00Z', '2026-12-21T00:00Z', 0)], {
+      assetCodes: 'U-M01',
+      assetNames: 'Multi 1',
+      version: 2,
+      history: [
+        version({
+          version: 1,
+          type: 'Planned',
+          segments: EXACT_BOUNDARY_SEGMENTS,
+          start: sec('2026-12-09T00:00Z'),
+          end: sec('2026-12-11T23:00Z'),
+        }),
+        version({
+          version: 2,
+          type: 'Planned',
+          segments: [step('2026-12-20T00:00Z', '2026-12-21T00:00Z', 0)],
+          start: sec('2026-12-20T00:00Z'),
+          end: sec('2026-12-21T00:00Z'),
+        }),
+      ],
+    }),
+    // Transmission border (transmission_outages) with 7 segments
+    border('TX-BORDER', SEGMENTS_NOTICE, {
+      assetCodes: 'L-B1',
+      assetNames: 'Border Link',
+    }),
+    // Transmission asset (transmission_asset_outages) with exact boundary segments
+    border('TX-ASSET', EXACT_BOUNDARY_SEGMENTS, {
+      dataset: 'transmission_asset_outages',
+      assetCodes: 'L-A1',
+      assetNames: 'Asset Line',
+      installedMw: 1000,
+      partner: null,
+    }),
+    // Offshore grid with 7 segments
+    generation('OFF-MULTI', SEGMENTS_NOTICE, {
+      dataset: 'offshore_grid_outages',
+      assetCodes: 'W-M1',
+      assetNames: 'Offshore Link',
+      assetType: 'DC Link',
+      fuel: null,
+      installedMw: 800,
+      type: null,
+    }),
+  ];
+
+  const tools: Tools = useTools(
+    { notices: manyNotices, units: manyUnits },
+    { canvas: true, now: '2026-12-10T10:00Z' },
+  );
+  const search = (args: Record<string, unknown> = {}) => tools.call(searchOutages, args);
+  const DAY10 = { from: '2026-12-10', to: '2026-12-10' };
+
+  it('narrows reply segments to a range window uncut, keeps segment_count and figures unchanged, and emits the omission notice', async () => {
+    const plain = await search({ areas: ['DE-LU'], asset: 'U-M01', ...DAY10 });
+    const withSegs = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      ...DAY10,
+      include_segments: true,
+    });
+    const row = withSegs.data.rows[0];
+    expect(row.segment_count).toBe(7);
+    expect(row.segments).toEqual([
+      // Straddles start: uncut at 2026-12-09T23:00+01:00
+      { start: '2026-12-09T23:00:00+01:00', end: '2026-12-10T07:00:00+01:00', mw: 200 },
+      // Strictly inside
+      { start: '2026-12-10T07:00:00+01:00', end: '2026-12-10T19:00:00+01:00', mw: 100 },
+      // Straddles end: uncut at 2026-12-11T05:00+01:00
+      { start: '2026-12-10T19:00:00+01:00', end: '2026-12-11T05:00:00+01:00', mw: 250 },
+    ]);
+    // Figures and totals are identical with or without include_segments.
+    expect(row.available_mw).toBe(plain.data.rows[0].available_mw);
+    expect(row.unavailable_mw).toBe(plain.data.rows[0].unavailable_mw);
+    expect(row.unavailable_mwh).toBe(plain.data.rows[0].unavailable_mwh);
+    expect(withSegs.data.totals).toEqual(plain.data.totals);
+    expect(withSegs.data.notice).toBe(
+      'segments leaves out steps outside the window. Pass a wider window for the rest.',
+    );
+    expect(missingFromText(withSegs)).toEqual([]);
+  });
+
+  it('narrows segments across transmission (border and asset), offshore_grid, and superseded rows', async () => {
+    const tx = await search({
+      kind: 'transmission',
+      areas: ['DE-LU'],
+      ...DAY10,
+      include_segments: true,
+    });
+    const txById = new Map<string, any>(tx.data.rows.map((r: any) => [r.notice_id, r]));
+    expect(txById.get('TX-BORDER').segment_count).toBe(7);
+    expect(txById.get('TX-BORDER').segments).toHaveLength(3);
+    expect(txById.get('TX-BORDER').remaining_transfer_mw).toBe(100);
+    // Exact boundaries (end === from, start === to) are excluded.
+    expect(txById.get('TX-ASSET').segment_count).toBe(3);
+    expect(txById.get('TX-ASSET').segments).toEqual([
+      { start: '2026-12-10T00:00:00+01:00', end: '2026-12-11T00:00:00+01:00', mw: 150 },
+    ]);
+    expect(txById.get('TX-ASSET').available_mw).toBe(150);
+    expect(tx.data.notice).toContain('segments leaves out steps outside the window');
+    expect(missingFromText(tx)).toEqual([]);
+
+    const off = await search({
+      kind: 'offshore_grid',
+      areas: ['DE-LU'],
+      ...DAY10,
+      include_segments: true,
+    });
+    expect(off.data.rows[0].segment_count).toBe(7);
+    expect(off.data.rows[0].segments).toHaveLength(3);
+    expect(off.data.rows[0].wind_fed_in_mw).toBe(100);
+    expect(off.data.notice).toContain('segments leaves out steps outside the window');
+    expect(missingFromText(off)).toEqual([]);
+
+    const sup = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      ...DAY10,
+      include_segments: true,
+      include_versions: true,
+    });
+    const moved = sup.data.rows.find((r: any) => r.notice_id === 'GEN-SUPER');
+    expect(moved.superseded).toBe(true);
+    expect(moved.segment_count).toBe(3);
+    expect(moved.segments).toEqual([
+      { start: '2026-12-10T00:00:00+01:00', end: '2026-12-11T00:00:00+01:00', mw: 150 },
+    ]);
+    expect(sup.data.notice).toContain('segments leaves out steps outside the window');
+    expect(missingFromText(sup)).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['omitted bounds (now)', {}],
+    ['now / now', { from: 'now', to: 'now' }],
+    ['equal timestamps', { from: '2026-12-10T10:00Z', to: '2026-12-10T10:00Z' }],
+  ])(
+    'keeps the step in force and those after it for a single moment (%s)',
+    async (_label, bounds) => {
+      const answer = await search({
+        areas: ['DE-LU'],
+        asset: 'U-M01',
+        ...bounds,
+        include_segments: true,
+      });
+      const row = answer.data.rows[0];
+      expect(row.segment_count).toBe(7);
+      // At 2026-12-10T10:00Z: steps 0, 1, 2 ended at or before 10:00Z; steps 3, 4, 5, 6 end after 10:00Z.
+      expect(row.segments).toEqual([
+        { start: '2026-12-10T07:00:00+01:00', end: '2026-12-10T19:00:00+01:00', mw: 100 },
+        { start: '2026-12-10T19:00:00+01:00', end: '2026-12-11T05:00:00+01:00', mw: 250 },
+        { start: '2026-12-11T01:00:00+01:00', end: '2026-12-11T13:00:00+01:00', mw: 300 },
+        { start: '2026-12-11T13:00:00+01:00', end: '2026-12-12T01:00:00+01:00', mw: 450 },
+      ]);
+      expect(answer.data.notice).toBe(
+        'segments leaves out steps outside the window. Pass a wider window for the rest.',
+      );
+      expect(missingFromText(answer)).toEqual([]);
+    },
+  );
+
+  it('omits the segment notice when every returned row matches segment_count or rows is empty', async () => {
+    // Wide window covers all 7 steps of GEN-MULTI.
+    const wide = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      from: '2026-12-08',
+      to: '2026-12-12',
+      include_segments: true,
+    });
+    expect(wide.data.rows[0].segments).toHaveLength(7);
+    expect(wide.data.notice).toBeUndefined();
+
+    // Notice whose steps all lie inside DAY10 has no notice.
+    const inside = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M02',
+      ...DAY10,
+      include_segments: true,
+    });
+    expect(inside.data.rows[0].segments).toHaveLength(2);
+    expect(inside.data.notice).toBeUndefined();
+
+    // limit: 0 has no returned rows -> no segment omission notice.
+    const zeroRows = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      ...DAY10,
+      include_segments: true,
+      limit: 0,
+    });
+    expect(zeroRows.data.rows).toEqual([]);
+    expect(zeroRows.data.notice).toBeUndefined();
+
+    // offset past end -> only offset notice, no segment omission notice.
+    const pastEnd = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      ...DAY10,
+      include_segments: true,
+      offset: 5,
+    });
+    expect(pastEnd.data.notice).toBe('offset 5 is past the end: there is 1 row.');
+  });
+
+  it('keeps full-month segments in staged tables while narrowing reply rows, and strips units_limit from staged metadata', async () => {
+    const answer = await search({
+      areas: ['DE-LU'],
+      asset: 'U-M01',
+      ...DAY10,
+      include_segments: true,
+      units_limit: 50,
+      stage: true,
+    });
+    expect(answer.data.rows[0].segments).toHaveLength(3);
+    expect(answer.data.rows[0].segment_count).toBe(7);
+    expect(answer.data.notice).toBe(
+      'segments leaves out steps outside the window. Pass a wider window for the rest.',
+    );
+    const table = answer.data.staged.table;
+    const { data: queried } = await tools.call(dataframeQuery, {
+      sql: `SELECT segment_count, segments FROM ${table} WHERE notice_id = 'GEN-MULTI'`,
+    });
+    expect(queried.rows[0].segment_count).toBe(7);
+    expect(JSON.parse(queried.rows[0].segments)).toHaveLength(7);
+    const { data: described } = await tools.call(dataframeDescribe, { table });
+    expect(described.tables[0].arguments).not.toHaveProperty('units_limit');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('clamps or rejects units_limit > 5000 by EUROGRID_CLAMP_LIMITS, and ignores it on non-generation kinds', async () => {
+    const atCap = await search({ areas: ['DE-LU'], ...DAY10, limit: 0, units_limit: 5000 });
+    expect(atCap.data.totals.largest_units).toHaveLength(30);
+    expect(atCap.data.notice).toBeUndefined();
+
+    const clamped = await search({ areas: ['DE-LU'], ...DAY10, limit: 0, units_limit: 5001 });
+    expect(clamped.data.totals.largest_units).toHaveLength(30);
+    expect(clamped.data.notice).toBe(
+      'units_limit 5001 was lowered to 5000, the most units this call returns.',
+    );
+    expect(missingFromText(clamped)).toEqual([]);
+
+    // Non-generation kinds ignore units_limit: never filter_not_supported, no clamp notice.
+    for (const kind of ['transmission', 'offshore_grid'] as const) {
+      const ignored = await search({ kind, areas: ['DE-LU'], ...DAY10, units_limit: 5001 });
+      expect(ignored.error).toBeUndefined();
+      expect(ignored.data.notice).toBeUndefined();
+      expect(ignored.data.totals).not.toHaveProperty('largest_units');
+    }
+
+    // Invalid units_limit fails validation.
+    for (const bad of [-1, 1.5, 'all']) {
+      const invalid = await search({ areas: ['DE-LU'], ...DAY10, units_limit: bad });
+      expect(invalid.error?.reason).toBe('invalid_arguments');
+    }
+
+    // EUROGRID_CLAMP_LIMITS=false rejects > 5000 at schema validation and accepts 5000.
+    vi.stubEnv('EUROGRID_CLAMP_LIMITS', 'false');
+    expect(
+      (await search({ areas: ['DE-LU'], ...DAY10, limit: 0, units_limit: 5000 })).error,
+    ).toBeUndefined();
+    const rejected = await search({ areas: ['DE-LU'], ...DAY10, limit: 0, units_limit: 5001 });
+    expect(rejected.error?.reason).toBe('invalid_arguments');
+    expect(rejected.error?.message).toContain('5000');
+  });
+
+  it('composes loading, limit clamp, units_limit clamp/truncation, paging, and segment notices cleanly', async () => {
+    // limit clamped + units_limit clamped + segments narrowed
+    const clampedBoth = await search({
+      areas: ['DE-LU'],
+      ...DAY10,
+      include_segments: true,
+      limit: 1001,
+      units_limit: 5001,
+    });
+    expect(clampedBoth.data.notice).toBe(
+      'limit 1001 was lowered to 1000, the most rows this call returns. units_limit 5001 was lowered to 5000, the most units this call returns. segments leaves out steps outside the window. Pass a wider window for the rest.',
+    );
+    expect(missingFromText(clampedBoth)).toEqual([]);
+
+    // paging + largest_units truncation + segments narrowed (sort: published puts GEN-MULTI on page 1)
+    const multi = await search({
+      areas: ['DE-LU'],
+      ...DAY10,
+      include_segments: true,
+      sort: 'published',
+      limit: 2,
+      units_limit: 10,
+    });
+    expect(multi.data.notice).toContain('Rows 1 to 2 of 30.');
+    expect(multi.data.notice).toContain(
+      'largest_units lists 10 of 30 units. For more, pass units_limit.',
+    );
+    expect(multi.data.notice).toContain('segments leaves out steps outside the window.');
+    expect(missingFromText(multi)).toEqual([]);
+  });
+
+  it('describes segments, include_segments, include_versions, stage, units_limit and largest_units accurately', () => {
+    const input = searchOutages.input.shape;
+    const output = searchOutages.output.shape;
+    const row = output.rows.element.shape;
+    expect(row.segments.description).toContain('window');
+    expect(row.segments.description).toContain('one moment');
+    expect(input.include_segments.description).toContain('window');
+    expect(input.include_versions.description).toContain('hundreds of versions');
+    expect(input.include_versions.description).toContain('limit');
+    expect(input.stage.description).toContain('UTC months');
+    expect(input.units_limit.description).toContain('transmission');
+    expect(input.units_limit.description).toContain('offshore_grid');
+    expect(output.totals.shape.largest_units.description).toContain('units_limit');
+    expect(output.totals.shape.largest_units.description).not.toContain('the 25 units');
   });
 });
