@@ -44,8 +44,9 @@ type Match = ReturnType<UnitMatcher['match']>;
 /**
  * Finds units by code or name: a unit's or plant's code, a unit's whole name, a plant's whole name, then names in which
  * every word of the input starts a word, then places in the same way, since Czech plants are filed under abbreviations. The
- * first of these that finds anything decides, but a name that finds only plants without units goes on to units of that name
- * and stands for the plants when there are none, or when those belong to several. Units come as `newestOf()` gives them. A
+ * first of these that finds anything decides, but a unit's whole name also takes in sibling units sharing its `plantCode`
+ * whose plant name matches the input, and a name that finds only plants without units goes on to units of that name and
+ * stands for the plants when there are none, or when those belong to several. Units come as `newestOf()` gives them. A
  * record for a plant without units stands for the plant's units where it has any. When units belong to several plants the
  * answer is ambiguous, but plants that never list a unit, or only cancelled ones, give way to the others: they have no output.
  *
@@ -91,12 +92,29 @@ export function unitMatcher(
     return idle ?? { kind: 'none' };
   };
 
-  const matchAmong = (some: readonly Spelling[], input: string): Match =>
-    decide(
-      testsFor(input)
-        .values()
-        .map((test) => new Set(some.filter(test).flatMap(({ record }) => codesOf(record)))),
+  const matchAmong = (some: readonly Spelling[], input: string): Match => {
+    const tests = testsFor(input);
+    const byPlant = tests[3];
+    return decide(
+      tests.entries().map(([i, test]) => {
+        const hit = some.filter(test);
+        if (i === 2 && hit.length > 0) {
+          const plants = new Set(
+            hit.flatMap(({ record: { plantCode } }) => (plantCode === null ? [] : [plantCode])),
+          );
+          if (plants.size > 0) {
+            for (const spelling of some) {
+              const { plantCode } = spelling.record;
+              if (plantCode !== null && plants.has(plantCode) && byPlant(spelling)) {
+                hit.push(spelling);
+              }
+            }
+          }
+        }
+        return new Set(hit.flatMap(({ record }) => codesOf(record)));
+      }),
     );
+  };
   const isWhole = (input: string) =>
     testsFor(input)
       .slice(0, WHOLE_NAME_TESTS)
@@ -149,8 +167,12 @@ function withOtherNumerals(input: string): string {
 /** How many of `testsFor()` are for a code or a whole name. */
 const WHOLE_NAME_TESTS = 4;
 
+type SpellingTest = (spelling: Spelling) => boolean;
+
 /** The ways to look for a name, in the order they are tried. The first two are by code. */
-function testsFor(input: string): ((spelling: Spelling) => boolean)[] {
+function testsFor(
+  input: string,
+): [SpellingTest, SpellingTest, SpellingTest, SpellingTest, SpellingTest, SpellingTest] {
   const code = input.trim().toUpperCase();
   const keys = new Set(waysToAsk(input).map((words) => words.join('')));
   keys.delete('');

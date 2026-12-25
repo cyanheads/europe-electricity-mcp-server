@@ -275,6 +275,212 @@ describe('match', () => {
     const closed = unit('Herne Alt', 'Herne Alt', { status: 'DECOMMISSIONED' });
     expect(find([closed, unit('Herne 4', 'Herne Neu')], 'herne')[0]).toBe('ambiguous');
   });
+
+  it('keeps single-unit plants, null plantCode units, and unrelated plantName siblings scoped', () => {
+    const solo = [unit('Solo Plant', 'Solo Plant')];
+    expect(find(solo, 'Solo Plant')).toEqual(['units', 'Solo Plant']);
+
+    // Units with null plantCode must not be linked across records.
+    const nullPlant = [
+      unit('Orphan', 'Orphan', { plantCode: null, unitCode: 'U ORPHAN 1' }),
+      unit('Other', 'Orphan', { plantCode: null, unitCode: 'U ORPHAN 2' }),
+    ];
+    expect(find(nullPlant, 'Orphan')).toEqual(['units', 'Orphan']);
+
+    // A unit whose old cancelled row had plantName === unitName must not pull in sibling units
+    // under the same plantCode whose plantName never matched that unit name.
+    const bess = [
+      unit('Vilvoorde BESS 1', 'Vilvoorde BESS 1', {
+        plantCode: 'P BESS',
+        status: 'CANCELLED',
+        unitCode: 'U BESS 1',
+        validTo: 1000,
+      }),
+      unit('Vilvoorde BESS 1', 'Vilvoorde BESS', {
+        plantCode: 'P BESS',
+        unitCode: 'U BESS 1',
+        validFrom: 1000,
+      }),
+      unit('Vilvoorde BESS 2', 'Vilvoorde BESS', {
+        plantCode: 'P BESS',
+        unitCode: 'U BESS 2',
+        validFrom: 1000,
+      }),
+    ];
+    expect(find(bess, 'Vilvoorde BESS 1')).toEqual(['units', 'Vilvoorde BESS 1']);
+
+    // Two units sharing a plantCode under completely different plant names must stay unambiguous.
+    const renamedSite = [
+      unit('BAYET MORANDES (LES)', 'BAYET MORANDES (LES)', {
+        plantCode: 'P SITE',
+        unitCode: 'U NEW',
+        validFrom: 2000,
+      }),
+      unit('FR-GA-MORANT1', 'FR-GA-MORANT1', {
+        plantCode: 'P SITE',
+        unitCode: 'U OLD',
+        validTo: 2000,
+      }),
+    ];
+    expect(find(renamedSite, 'BAYET MORANDES (LES)')).toEqual(['units', 'BAYET MORANDES (LES)']);
+    expect(find(renamedSite, 'FR-GA-MORANT1')).toEqual(['units', 'FR-GA-MORANT1']);
+  });
+
+  it('includes sibling units when an exact unit name also matches the same plant’s name', () => {
+    // Same-row retired collision (Häusling shape).
+    const hausling = [
+      unit('Häusling', 'Häusling', {
+        area: eicOf('AT'),
+        plantCode: 'P-HAUSLING',
+        status: 'DECOMMISSIONED',
+        unitCode: 'U-HAUSLING-OLD',
+      }),
+      unit('Haeusling TU 11', 'Häusling', {
+        area: eicOf('AT'),
+        plantCode: 'P-HAUSLING',
+        unitCode: 'U-HAUSLING-11',
+      }),
+      unit('Haeusling TU 12', 'Häusling', {
+        area: eicOf('AT'),
+        plantCode: 'P-HAUSLING',
+        unitCode: 'U-HAUSLING-12',
+      }),
+    ];
+    for (const input of ['Häusling', 'Haeusling']) {
+      expect(find(hausling, input)).toEqual([
+        'units',
+        'Haeusling TU 11',
+        'Haeusling TU 12',
+        'Häusling',
+      ]);
+    }
+
+    // Cancelled unit sharing its plant's name (INESCO WKK shape).
+    const inesco = [
+      unit('INESCO WKK', 'INESCO WKK', {
+        area: eicOf('BE'),
+        plantCode: 'P-INESCO',
+        status: 'CANCELLED',
+        unitCode: 'U-INESCO-OLD',
+      }),
+      unit('INESCO GT1', 'INESCO WKK', {
+        area: eicOf('BE'),
+        plantCode: 'P-INESCO',
+        unitCode: 'U-INESCO-GT1',
+      }),
+      unit('INESCO GT2', 'INESCO WKK', {
+        area: eicOf('BE'),
+        plantCode: 'P-INESCO',
+        unitCode: 'U-INESCO-GT2',
+      }),
+    ];
+    expect(find(inesco, 'INESCO WKK')).toEqual(['units', 'INESCO GT1', 'INESCO GT2', 'INESCO WKK']);
+
+    // Cross-row historical rename collision (Rijnmond 1 shape): old row has unitName="Rijnmond 1",
+    // plantName="Rijnmond"; newer rows on all siblings have plantName="Rijnmond 1".
+    const rijnmond = [
+      unit('Rijnmond 1', 'Rijnmond', {
+        area: eicOf('NL'),
+        plantCode: 'P-RIJNMOND',
+        unitCode: 'U-REC-A',
+        validTo: 1000,
+      }),
+      unit('REC-A', 'Rijnmond 1', {
+        area: eicOf('NL'),
+        plantCode: 'P-RIJNMOND',
+        unitCode: 'U-REC-A',
+        validFrom: 1000,
+      }),
+      unit('REC-B', 'Rijnmond 1', {
+        area: eicOf('NL'),
+        plantCode: 'P-RIJNMOND',
+        unitCode: 'U-REC-B',
+        validFrom: 1000,
+      }),
+      unit('REC-X', 'Rijnmond 1', {
+        area: eicOf('NL'),
+        plantCode: 'P-RIJNMOND',
+        unitCode: 'U-REC-X',
+        validFrom: 1000,
+      }),
+    ];
+    expect(find(rijnmond, 'Rijnmond 1')).toEqual(['units', 'REC-A', 'REC-B', 'REC-X']);
+
+    // Active unit whose historical unitName matched the plant's name (Enecogen shape).
+    const enecogen = [
+      unit('Enecogen', 'Enecogen', {
+        area: eicOf('NL'),
+        plantCode: 'P-ENECOGEN',
+        unitCode: 'U-ENE-10',
+        validTo: 1000,
+      }),
+      unit('ENECOGEN-U10', 'Enecogen', {
+        area: eicOf('NL'),
+        plantCode: 'P-ENECOGEN',
+        unitCode: 'U-ENE-10',
+        validFrom: 1000,
+      }),
+      unit('ENECOGEN-U20', 'Enecogen', {
+        area: eicOf('NL'),
+        plantCode: 'P-ENECOGEN',
+        unitCode: 'U-ENE-20',
+        validFrom: 1000,
+      }),
+    ];
+    expect(find(enecogen, 'Enecogen')).toEqual(['units', 'ENECOGEN-U10', 'ENECOGEN-U20']);
+
+    // Roman/Arabic numeral swap triggers the same expansion (Limberg II / Reisseck 2 shape).
+    const numerals = [
+      unit('Limberg II', 'Limberg II', {
+        area: eicOf('AT'),
+        plantCode: 'P-LIMBERG',
+        status: 'DECOMMISSIONED',
+        unitCode: 'U-LIMBERG-OLD',
+      }),
+      unit('Limberg II TU 1', 'Limberg II', {
+        area: eicOf('AT'),
+        plantCode: 'P-LIMBERG',
+        unitCode: 'U-LIMBERG-1',
+      }),
+      unit('Limberg II TU 2', 'Limberg II', {
+        area: eicOf('AT'),
+        plantCode: 'P-LIMBERG',
+        unitCode: 'U-LIMBERG-2',
+      }),
+      unit('Reisseck 2', 'Reisseck 2', {
+        area: eicOf('AT'),
+        plantCode: 'P-REISSECK',
+        status: 'DECOMMISSIONED',
+        unitCode: 'U-REISSECK-OLD',
+      }),
+      unit('Reisseck 2 TU 1', 'Reisseck 2', {
+        area: eicOf('AT'),
+        plantCode: 'P-REISSECK',
+        unitCode: 'U-REISSECK-1',
+      }),
+      unit('Reisseck 2 TU 2', 'Reisseck 2', {
+        area: eicOf('AT'),
+        plantCode: 'P-REISSECK',
+        unitCode: 'U-REISSECK-2',
+      }),
+    ];
+    for (const input of ['Limberg II', 'Limberg 2']) {
+      expect(find(numerals, input)).toEqual([
+        'units',
+        'Limberg II',
+        'Limberg II TU 1',
+        'Limberg II TU 2',
+      ]);
+    }
+    for (const input of ['Reisseck 2', 'Reisseck II']) {
+      expect(find(numerals, input)).toEqual([
+        'units',
+        'Reisseck 2',
+        'Reisseck 2 TU 1',
+        'Reisseck 2 TU 2',
+      ]);
+    }
+  });
 });
 
 describe('closest', () => {
