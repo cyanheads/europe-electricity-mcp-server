@@ -146,6 +146,14 @@ export const seriesEnvelopeFields = {
                 .describe('One gap.'),
             )
             .describe('Stretches without a value.'),
+          gaps_total: z
+            .number()
+            .int()
+            .min(1)
+            .optional()
+            .describe(
+              'Total gaps in this series when gaps is cut. Absent when every gap is listed.',
+            ),
           may_explain: z
             .array(
               z

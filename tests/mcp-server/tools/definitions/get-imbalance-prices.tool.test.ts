@@ -523,3 +523,39 @@ describe('limits', () => {
     expect(shorter.error).toBeUndefined();
   });
 });
+
+describe('gaps_limit wiring', () => {
+  const patchy = [50, null, 50, null, 50, null, 50, null, ...times(88, 50)];
+  const gapTools = useTools(
+    {
+      series: [
+        ...prices('BE', '2026-12-22T23:00Z', { surplus: patchy, deficit: patchy }),
+        volumes('BE', '2026-12-22T23:00Z', times(96, 10)),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts imbalance gaps with gaps_limit and emits gapsNotice', async () => {
+    const answer = await gapTools.call(getImbalancePrices, {
+      areas: ['BE'],
+      from: '2026-12-23',
+      to: '2026-12-23',
+      limit: 0,
+      gaps_limit: 2,
+    });
+    const priceEntry = answer.data.coverage.find(
+      ({ dataset }: { dataset: string }) => dataset === 'imbalance_prices',
+    );
+    const volEntry = answer.data.coverage.find(
+      ({ dataset }: { dataset: string }) => dataset === 'imbalance_volumes',
+    );
+    expect(priceEntry.gaps).toHaveLength(2);
+    expect(priceEntry.gaps_total).toBe(4);
+    expect(volEntry).not.toHaveProperty('gaps_total');
+    expect(answer.data.notice).toBe(
+      'Coverage lists 2 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});

@@ -5,7 +5,13 @@
 
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
+import {
+  buildSeriesEnvelope,
+  gapsNotice,
+  loadingNotice,
+  notify,
+  point,
+} from '@/mcp-server/tools/envelope.js';
 import {
   AREA_ERRORS,
   LOAD_ERRORS,
@@ -16,6 +22,7 @@ import {
   AREAS_ALIASES,
   areasInput,
   choiceInput,
+  gapsLimitInput,
   offsetInput,
   resolutionInput,
   resolveAreaInput,
@@ -44,6 +51,7 @@ import {
   spanOver,
   windowBounds,
 } from '@/mcp-server/tools/windows.js';
+import { timelineZeroSpan, timestampZeroSpan, zeroNote } from '@/mcp-server/tools/zero-notes.js';
 import { getServices } from '@/services/app-services.js';
 import type { EnsureResult } from '@/services/cache/loader.js';
 import { newestInterval, readLoadRanges, readSeries } from '@/services/cache/reader.js';
@@ -107,6 +115,7 @@ const inputSchema = z.object({
   resolution: resolutionInput(),
   limit: LIMIT.schema,
   offset: offsetInput,
+  gaps_limit: gapsLimitInput,
   stage: stageInput,
 });
 type Input = z.infer<typeof inputSchema>;
@@ -230,6 +239,7 @@ export const getLoad = tool('eurogrid_get_load', {
       loadingNotice(envelope),
       lowered,
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return { ...envelope, summary, ...page, ...staged };
@@ -305,6 +315,7 @@ async function measuredLoad(ctx: Context, input: Input): Promise<LoadAnswer> {
     envelope: await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
+      gapsLimit: input.gaps_limit,
       coverage: answers.flatMap(({ coverage }) => coverage),
       notes: [
         ...(unforecast.length > 0
@@ -312,6 +323,18 @@ async function measuredLoad(ctx: Context, input: Input): Promise<LoadAnswer> {
               `No day-ahead load forecast is published for ${unforecast.map(({ code }) => code).join(', ')}.`,
             ]
           : []),
+        ...zeroNote(
+          'load',
+          areas.map(({ load, window: { record, zone } }) =>
+            timelineZeroSpan(record.code, load, zone),
+          ),
+        ),
+        ...zeroNote(
+          'load_forecast',
+          areas.map(({ forecast, window: { record, zone } }) =>
+            timelineZeroSpan(record.code, forecast, zone),
+          ),
+        ),
         ...overlapNotes(call.areas.map(({ record }) => record)),
       ],
     }),
@@ -441,6 +464,7 @@ async function forecastRanges(
     envelope: await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
+      gapsLimit: input.gaps_limit,
       coverage: areas.map(({ newest, ranges, window: { record, span, zone } }) => {
         const entry: CoverageEntry = coverageOf(rangeTimeline(ranges, span, zone, horizon), {
           area: record,
@@ -455,7 +479,19 @@ async function forecastRanges(
         const intervalMinutes = days === undefined ? null : days * 24 * 60;
         return { area: record, zone, entry: { ...entry, intervalMinutes, newest } };
       }),
-      notes: overlapNotes(call.areas.map(({ record }) => record)),
+      notes: [
+        ...zeroNote(
+          'load_forecast_long',
+          areas.map(({ ranges, window: { record, zone } }) =>
+            timestampZeroSpan(
+              record.code,
+              ranges.filter(({ max, min }) => min === 0 || max === 0).map(({ start }) => start),
+              zone,
+            ),
+          ),
+        ),
+        ...overlapNotes(call.areas.map(({ record }) => record)),
+      ],
     }),
     summary: areas.flatMap(({ ranges, window }) => rangeSummary(ranges, window) ?? []),
     sourcesAt: async () =>

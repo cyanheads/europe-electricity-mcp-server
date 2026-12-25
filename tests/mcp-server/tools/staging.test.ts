@@ -164,6 +164,27 @@ describe('with a canvas', () => {
     ).toEqual({});
   });
 
+  it('keeps filter arguments in staged metadata while omitting paging options', async () => {
+    const { staged } = await stageWindow(ctx, {
+      ...request([source([{ area: 'NO2', price: 10 }])]),
+      input: {
+        ...input,
+        fuels: ['nuclear'],
+        gaps_limit: 5,
+        include_segments: true,
+        units_limit: 100,
+      },
+    });
+    const [described] = await canvasOrFail().describe(ctx, staged?.table ?? '');
+    expect(described?.arguments).toEqual({
+      areas: ['NO2'],
+      fuels: ['nuclear'],
+      include_segments: true,
+      from: '2026-07-01',
+      to: '2026-07-02',
+    });
+  });
+
   it('makes none before every file is loaded, or without rows, and says why', async () => {
     const some = [source([{ area: 'NO2' }])];
     expect(await stageWindow(ctx, request(some, 'loading'))).toEqual({

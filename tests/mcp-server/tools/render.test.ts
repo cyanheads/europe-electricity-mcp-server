@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
+import { missingFromText } from '../../helpers/surfaces.js';
 
 const textOf = (result: object, records?: string[]): string => {
   const blocks = formatAnswer(result, records && { records });
@@ -201,4 +202,96 @@ it('writes null, false and 0 as what they are', () => {
   expect(textOf({ a: null, b: false, c: 0, d: undefined })).toBe(
     '**a:** null · **b:** false · **c:** 0',
   );
+});
+
+describe('coverage with and without gaps_total', () => {
+  const baseEntry = {
+    area: 'FR',
+    dataset: 'load',
+    outcome: 'partial',
+    interval_minutes: 60,
+    intervals_expected: 24,
+    intervals_present: 20,
+    newest: '2026-07-01T23:00:00+02:00',
+  };
+
+  it('omits the gaps_total column on uncut coverage and passes missingFromText (characterization)', () => {
+    const data = {
+      outcome: 'partial',
+      coverage: [
+        {
+          ...baseEntry,
+          gaps: [
+            {
+              start: '2026-07-01T01:00:00+02:00',
+              end: '2026-07-01T02:00:00+02:00',
+              state: 'missing',
+            },
+          ],
+        },
+        { ...baseEntry, area: 'ES', outcome: 'complete', intervals_present: 24, gaps: [] },
+      ],
+    };
+    const text = textOf(data);
+    expect(text).not.toContain('gaps_total');
+    expect(text).toContain('### coverage.gaps');
+    expect(missingFromText({ data, text })).toEqual([]);
+  });
+
+  it('renders gaps_total in ## coverage for cut entries, blank for uncut ones, and omits ### coverage.gaps when all gaps are empty', () => {
+    const cut = {
+      outcome: 'partial',
+      coverage: [
+        {
+          ...baseEntry,
+          gaps: [
+            {
+              start: '2026-07-01T01:00:00+02:00',
+              end: '2026-07-01T02:00:00+02:00',
+              state: 'missing',
+            },
+          ],
+          gaps_total: 12,
+        },
+        { ...baseEntry, area: 'ES', outcome: 'complete', intervals_present: 24, gaps: [] },
+      ],
+    };
+    const cutText = textOf(cut);
+    expect(cutText).toContain(
+      '| area | dataset | outcome | interval_minutes | intervals_expected | intervals_present | newest | gaps_total |',
+    );
+    expect(cutText).toContain(
+      '| FR | load | partial | 60 | 24 | 20 | 2026-07-01T23:00:00+02:00 | 12 |',
+    );
+    expect(cutText).toContain(
+      '| ES | load | complete | 60 | 24 | 24 | 2026-07-01T23:00:00+02:00 |  |',
+    );
+    expect(cutText).toContain('### coverage.gaps');
+    expect(missingFromText({ data: cut, text: cutText })).toEqual([]);
+
+    const zero = {
+      outcome: 'partial',
+      coverage: [
+        { ...baseEntry, gaps: [], gaps_total: 12 },
+        { ...baseEntry, area: 'ES', outcome: 'complete', intervals_present: 24, gaps: [] },
+      ],
+    };
+    const zeroText = textOf(zero);
+    expect(zeroText).toContain(
+      '| FR | load | partial | 60 | 24 | 20 | 2026-07-01T23:00:00+02:00 | 12 |',
+    );
+    expect(zeroText).not.toContain('### coverage.gaps');
+    expect(missingFromText({ data: zero, text: zeroText })).toEqual([]);
+
+    const byUnit = {
+      outcome: 'partial',
+      coverage: [
+        { unit: 'U-1', dataset: 'unit_generation', outcome: 'partial', gaps: [], gaps_total: 5 },
+      ],
+    };
+    const unitText = textOf(byUnit);
+    expect(unitText).toContain('| unit | dataset | outcome | gaps_total |');
+    expect(unitText).toContain('| U-1 | unit_generation | partial | 5 |');
+    expect(missingFromText({ data: byUnit, text: unitText })).toEqual([]);
+  });
 });

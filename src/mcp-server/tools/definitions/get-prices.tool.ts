@@ -6,7 +6,13 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
+import {
+  buildSeriesEnvelope,
+  gapsNotice,
+  loadingNotice,
+  notify,
+  point,
+} from '@/mcp-server/tools/envelope.js';
 import {
   AREA_ERRORS,
   LOAD_ERRORS,
@@ -17,6 +23,7 @@ import {
   AREAS_ALIASES,
   areasInput,
   choiceInput,
+  gapsLimitInput,
   offsetInput,
   resolutionInput,
   sentValue,
@@ -171,6 +178,7 @@ export const getPrices = tool('eurogrid_get_prices', {
     resolution: resolutionInput(),
     limit: LIMIT.schema,
     offset: offsetInput,
+    gaps_limit: gapsLimitInput,
     stage: stageInput,
   }),
   inputAliases: { ...AREAS_ALIASES, ...WINDOW_ALIASES },
@@ -241,6 +249,7 @@ export const getPrices = tool('eurogrid_get_prices', {
         ),
       },
       ensured: [ensured],
+      gapsLimit: input.gaps_limit,
       coverage: zones.map(({ entry, record, zone }) => ({ area: record, entry, zone })),
       notes: [
         ...(input.market === 'intraday' && input.auction === 'second'
@@ -276,6 +285,7 @@ export const getPrices = tool('eurogrid_get_prices', {
       loadingNotice(envelope),
       lowered,
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return {

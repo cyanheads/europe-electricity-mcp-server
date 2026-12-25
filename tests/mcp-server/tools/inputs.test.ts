@@ -5,7 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AREA_ALIASES,
   AREAS_ALIASES,
@@ -14,6 +14,7 @@ import {
   choiceInput,
   choicesInput,
   flagInput,
+  gapsLimitInput,
   integersInput,
   listInput,
   numberInput,
@@ -81,6 +82,44 @@ describe('a number', () => {
     expect(await send(offsetInput, undefined)).toBe(0);
     expect(await send(offsetInput, -1)).toBe(REFUSED);
     expect(await send(offsetInput, 1.5)).toBe(REFUSED);
+  });
+
+  describe('of gaps per coverage entry', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each<[unknown, unknown]>([
+      [0, 0],
+      [10, 10],
+      ['0', 0],
+      ['10', 10],
+      [' 25 ', 25],
+      [100_000, 100_000],
+      ['', undefined],
+      ['   ', undefined],
+      [undefined, undefined],
+      [-1, REFUSED],
+      ['-1', REFUSED],
+      [1.5, REFUSED],
+      ['1.5', REFUSED],
+      ['all', REFUSED],
+      ['NaN', REFUSED],
+      ['Infinity', REFUSED],
+      [true, REFUSED],
+    ])('sent as %j is read as %j', async (sent, read) => {
+      expect(await send(gapsLimitInput, sent)).toEqual(read);
+    });
+
+    it('rejects null directly and carries no maximum even when EUROGRID_CLAMP_LIMITS=false', async () => {
+      expect(gapsLimitInput.safeParse(null).success).toBe(false);
+      vi.stubEnv('EUROGRID_CLAMP_LIMITS', 'false');
+      expect(await send(gapsLimitInput, 50_000)).toBe(50_000);
+      const schema = z.toJSONSchema(z.object({ gaps_limit: gapsLimitInput }), { io: 'input' })
+        .properties?.gaps_limit as { maximum?: number; minimum?: number; type?: string };
+      expect(schema).toMatchObject({ type: 'integer', minimum: 0 });
+      expect(schema).not.toHaveProperty('maximum');
+    });
   });
 });
 

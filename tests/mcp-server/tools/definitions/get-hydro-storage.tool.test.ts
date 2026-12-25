@@ -439,3 +439,140 @@ describe('an answer', () => {
     await expect(call).rejects.toThrow('stopped by the caller');
   });
 });
+
+describe('published zeros (R8)', () => {
+  const zeroTools = useTools(
+    {
+      storage: [
+        // GE: 2026-W01 is 0, 2026-W02 is 16360 (change_mwh uses 2026-W01=0, last_year_mwh uses 2025-W02=0),
+        // 2026-W03 is 0; 2024-W02 is 100, 2025-W02 is 0; 2026-W20 is 50000 with non-zero comparisons.
+        ...levels(
+          'GE',
+          [2024, 2, 100],
+          [2025, 2, 0],
+          [2026, 1, 0],
+          [2026, 2, 16360],
+          [2026, 3, 0],
+          [2025, 20, 48000],
+          [2026, 19, 49000],
+          [2026, 20, 50000],
+        ),
+        // SI: isolated 0 week in 2026-W02 for multi-area grouping.
+        ...levels('SI', [2026, 1, 2600], [2026, 2, 0], [2026, 3, 2600]),
+        // NO: normal non-zero control.
+        ...levels('NO', [2025, 2, 60_000_000], [2026, 1, 51_000_000], [2026, 2, 50_000_000]),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps published zero values and comparisons unchanged and stays silent on non-zero windows with unrelated zeros elsewhere', async () => {
+    const ge = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia'],
+      from_week: '2026-W01',
+      to_week: '2026-W03',
+    });
+    expect(ge.data.outcome).toBe('complete');
+    expect(ge.data.rows[1]).toMatchObject({
+      week: '2026-W02',
+      stored_mwh: 16360,
+      change_mwh: 16360,
+      last_year_mwh: 0,
+      earlier: { min: 0, max: 100 },
+    });
+    expect(missingFromText(ge)).toEqual([]);
+
+    // 2026-W20 and its comparison weeks (2026-W19, 2025-W20) have no zeros despite zeros in W01..W03.
+    const clean = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia'],
+      to_week: '2026-W20',
+    });
+    expect(clean.data.notes).toEqual([]);
+
+    const no = await zeroTools.call(getHydroStorage, {
+      areas: ['Norway'],
+      from_week: '2026-W01',
+      to_week: '2026-W02',
+    });
+    expect(no.data.notes).toEqual([]);
+  });
+
+  it('warns on zero weeks in the window and in comparison weeks actually used, grouping multi-area calls', async () => {
+    const span = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia'],
+      from_week: '2026-W01',
+      to_week: '2026-W03',
+      limit: 0,
+    });
+    const spanNote =
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W03). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(span.data.notes).toContain(spanNote);
+    expect(span.text).toContain(spanNote);
+    expect(missingFromText(span)).toEqual([]);
+
+    // 2026-W02 itself is 16,360 MWh, but change_mwh uses 2026-W01=0 and last_year_mwh/earlier use 2025-W02=0.
+    // 2026-W03 is outside the window and must not be included.
+    const compOnly = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia'],
+      to_week: '2026-W02',
+    });
+    const compNote =
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(compOnly.data.notes).toContain(compNote);
+    expect(missingFromText(compOnly)).toEqual([]);
+
+    // Single zero week with no zero comparison weeks.
+    const single = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia'],
+      to_week: '2026-W01',
+    });
+    expect(single.data.notes).toContain(
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
+    );
+
+    // Multi-area grouping (GE and SI both affected; NO clean).
+    const multi = await zeroTools.call(getHydroStorage, {
+      areas: ['Georgia', 'Norway', 'Slovenia'],
+      from_week: '2026-W01',
+      to_week: '2026-W03',
+    });
+    const multiNote =
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W03), SI (2026-W02). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(multi.data.notes).toContain(multiNote);
+    expect(multi.text).toContain(multiNote);
+    expect(missingFromText(multi)).toEqual([]);
+  });
+});
+
+describe('gaps_limit wiring', () => {
+  const gapTools = useTools(
+    {
+      storage: levels(
+        'NO',
+        [2026, 1, 100],
+        [2026, 3, 100],
+        [2026, 5, 100],
+        [2026, 7, 100],
+        [2026, 9, 100],
+      ),
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts weekly gaps with gaps_limit and composes gapsNotice with open-window paging', async () => {
+    const answer = await gapTools.call(getHydroStorage, {
+      areas: ['NO'],
+      from_week: '2026-W01',
+      limit: 2,
+      gaps_limit: 1,
+    });
+    expect(answer.data.coverage[0].gaps).toHaveLength(1);
+    expect(answer.data.coverage[0].gaps_total).toBe(4);
+    expect(answer.data.notice).toContain('For the next page pass offset 2');
+    expect(answer.data.notice).toContain('Also pass to_week 2026-W09');
+    expect(answer.data.notice).toContain(
+      'Coverage lists 1 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});

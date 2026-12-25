@@ -613,3 +613,180 @@ describe('limits', () => {
     expect(error).toBeUndefined();
   });
 });
+
+describe('published zeros (R8)', () => {
+  const DAY_START = '2025-11-30T23:00Z';
+  const zeroTools = useTools(
+    {
+      series: [
+        // BA: 2 fuels, both report 0 at 18:00..20:00 local (+01:00); solar also 0 at night while lignite is 800.
+        generation(
+          'BA',
+          'lignite',
+          DAY_START,
+          Array.from({ length: 24 }, (_, h) => (h >= 18 && h <= 20 ? 0 : 800)),
+        ),
+        generation(
+          'BA',
+          'solar',
+          DAY_START,
+          Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 15 ? 40 : 0)),
+        ),
+        // HR: 2 fuels, solar is 0 at 02:00 while gas is null (only 1 fuel reported in that interval -> negative control).
+        generation(
+          'HR',
+          'gas',
+          DAY_START,
+          Array.from({ length: 24 }, (_, h) => (h === 2 ? null : 500)),
+        ),
+        generation(
+          'HR',
+          'solar',
+          DAY_START,
+          Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 15 ? 30 : 0)),
+        ),
+        // MT: 1-fuel area at 0 (negative control).
+        generation('MT', 'solar', DAY_START, times(24, 0)),
+        // MD: 2 fuels, both 0 at a single hour 04:00 local (+02:00 = 02:00Z) for multi-area grouping.
+        generation(
+          'MD',
+          'gas',
+          '2025-11-30T22:00Z',
+          Array.from({ length: 24 }, (_, h) => (h === 4 ? 0 : 200)),
+        ),
+        generation(
+          'MD',
+          'solar',
+          '2025-11-30T22:00Z',
+          Array.from({ length: 24 }, (_, h) => (h >= 9 && h <= 15 ? 20 : 0)),
+        ),
+        // DE wind_solar_forecast: both wind and solar 0 at 02:00 (negative control for wind_solar_forecast).
+        {
+          area: eicOf('DE'),
+          column: 'day_ahead',
+          dataset: 'wind_solar_forecast',
+          item: 'solar',
+          minutes: 60,
+          start: DAY_START,
+          values: times(24, 0),
+        },
+        {
+          area: eicOf('DE'),
+          column: 'day_ahead',
+          dataset: 'wind_solar_forecast',
+          item: 'wind_onshore',
+          minutes: 60,
+          start: DAY_START,
+          values: times(24, 0),
+        },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps published zero values and totals unchanged and stays silent on wind_solar_forecast, 1-fuel areas, and 1-reported-fuel zero intervals', async () => {
+    const ba = await zeroTools.call(getGeneration, {
+      areas: ['Bosnia and Herzegovina'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+      resolution: 'native',
+    });
+    expect(ba.data.outcome).toBe('complete');
+    // 21 hours * 800 lignite + 7 hours * 40 solar = 17,080 MWh.
+    expect(ba.data.summary[0].total_output_mwh).toBe(17080);
+    expect(missingFromText(ba)).toEqual([]);
+
+    const hr = await zeroTools.call(getGeneration, {
+      areas: ['Croatia'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+    });
+    expect(hr.data.notes.join('\n')).not.toContain('published 0');
+
+    const mt = await zeroTools.call(getGeneration, {
+      areas: ['Malta'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+    });
+    expect(mt.data.notes.join('\n')).not.toContain('published 0');
+
+    const wsf = await zeroTools.call(getGeneration, {
+      areas: ['Germany'],
+      source: 'wind_solar_forecast',
+      from: '2025-12-01',
+      to: '2025-12-01',
+    });
+    expect(wsf.data.notes.join('\n')).not.toContain('published 0');
+  });
+
+  it('warns when total actual output is 0 with at least two fuels reported, across fuels filters, resolutions, and multi-area calls', async () => {
+    const baNote =
+      'Actual generation by fuel: published 0 for BA (2025-12-01T18:00:00+01:00 to 2025-12-01T20:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    const native = await zeroTools.call(getGeneration, {
+      areas: ['Bosnia and Herzegovina'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+      resolution: 'native',
+    });
+    expect(native.data.notes).toContain(baNote);
+    expect(native.text).toContain(baNote);
+    expect(missingFromText(native)).toEqual([]);
+
+    // Still fires when filtered to solar or aggregated to day with limit 0.
+    const filtered = await zeroTools.call(getGeneration, {
+      areas: ['Bosnia and Herzegovina'],
+      fuels: ['solar'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+      resolution: 'day',
+      limit: 0,
+    });
+    expect(filtered.data.notes).toContain(baNote);
+    expect(missingFromText(filtered)).toEqual([]);
+
+    // Multi-area grouping: BA and MD in one note, HR and MT excluded.
+    const multi = await zeroTools.call(getGeneration, {
+      areas: ['Bosnia and Herzegovina', 'Croatia', 'Malta', 'Moldova'],
+      from: '2025-12-01',
+      to: '2025-12-01',
+      limit: 0,
+    });
+    const multiNote =
+      'Actual generation by fuel: published 0 for BA (2025-12-01T18:00:00+01:00 to 2025-12-01T20:00:00+01:00), MD (2025-12-01T04:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(multi.data.notes).toContain(multiNote);
+    expect(multi.text).toContain(multiNote);
+    expect(missingFromText(multi)).toEqual([]);
+  });
+});
+
+describe('gaps_limit wiring', () => {
+  const patchy = [100, null, 100, null, 100, null, 100, null, 100, ...times(15, 100)];
+  const gapTools = useTools(
+    {
+      series: [
+        generation('FR', 'nuclear', '2026-12-22T23:00Z', patchy),
+        generation('ES', 'nuclear', '2026-12-22T23:00Z', times(24, 200)),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts gaps with gaps_limit and composes gapsNotice with the overview notice', async () => {
+    const answer = await gapTools.call(getGeneration, {
+      from: '2026-12-23',
+      to: '2026-12-23',
+      limit: 0,
+      gaps_limit: 1,
+    });
+    const fr = answer.data.coverage.find(({ area }: { area: string }) => area === 'FR');
+    const es = answer.data.coverage.find(({ area }: { area: string }) => area === 'ES');
+    expect(fr.gaps).toHaveLength(1);
+    expect(fr.gaps_total).toBe(4);
+    expect(es).not.toHaveProperty('gaps_total');
+    expect(answer.data.notice).toContain(
+      'summary has the totals of every country without its fuels.',
+    );
+    expect(answer.data.notice).toContain('pass gaps_limit 4.');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});

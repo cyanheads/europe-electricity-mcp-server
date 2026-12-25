@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { getPriceDrivers } from '@/mcp-server/tools/definitions/get-price-drivers.tool.js';
 import { getPrices } from '@/mcp-server/tools/definitions/get-prices.tool.js';
+import { searchOutages } from '@/mcp-server/tools/definitions/search-outages.tool.js';
 import {
   eicOf,
   publishedForecasts,
@@ -469,6 +470,24 @@ describe('a day beside the days like it', () => {
       'UNIT 0',
       ...[10, 9, 8, 7, 6, 5, 4, 3, 2].map((n) => `UNIT ${n}`),
     ]);
+    expect(answer.data.notes).toContain(
+      'outages.largest_units lists 10 of 11 units. For all of them, call eurogrid_search_outages with areas ["DE_LU"], from "2026-12-22T00:00:00+01:00", to "2026-12-23T00:00:00+01:00", units_limit 11 and limit 0.',
+    );
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('still emits the largest_units omission note when an unrelated forecast file is loading', async () => {
+    tools.setFile({ dataset: 'load_forecast', period: '2026-12' }, 'loading');
+    const answer = await tools.call(getPriceDrivers, {
+      area: 'DE-LU',
+      date: '2026-12-22',
+      include: ['outages'],
+    });
+    expect(answer.data.outcome).toBe('loading');
+    expect(answer.data.outages.units).toBe(11);
+    expect(answer.data.notes).toContain(
+      'outages.largest_units lists 10 of 11 units. For all of them, call eurogrid_search_outages with areas ["DE_LU"], from "2026-12-22T00:00:00+01:00", to "2026-12-23T00:00:00+01:00", units_limit 11 and limit 0.',
+    );
     expect(missingFromText(answer)).toEqual([]);
   });
 
@@ -492,10 +511,24 @@ describe('a day beside the days like it', () => {
       include: ['outages'],
     });
     expect(tools.loaded).toContain('generation_outages 2026-11');
-    expect(data.outages).toMatchObject({ units: 0 });
+    expect(data.outages).toMatchObject({ units: 0, largest_units: [] });
     expect(data.notes).toContain(
       'Outages of power plants and generating units: the platform has no file for 2026-11, so notices are missing here.',
     );
+    expect(data.notes.join('\n')).not.toContain('largest_units lists');
+  });
+
+  it('adds no largest_units omission note when every unit fits within the 10-unit list', async () => {
+    // On 2026-12-21 only unit 11 is out of service (1 <= 10).
+    const answer = await tools.call(getPriceDrivers, {
+      area: 'DE-LU',
+      date: '2026-12-21',
+      include: ['outages'],
+    });
+    expect(answer.data.outages).toMatchObject({ units: 1 });
+    expect(answer.data.outages.largest_units).toHaveLength(1);
+    expect(answer.data.notes.join('\n')).not.toContain('largest_units lists');
+    expect(missingFromText(answer)).toEqual([]);
   });
 
   it('starts from the newest day with prices when no date is given', async () => {
@@ -796,5 +829,282 @@ describe('a day after few others', () => {
     const description = getPriceDrivers.output.shape.neighbours.description ?? '';
     expect(description).toContain('eurogrid_get_flows');
     expect(description).toContain('scheduled_day_ahead');
+  });
+});
+
+describe('non-CET market day outages omission note', () => {
+  // Greece's local clock is Europe/Athens (+02:00), while its market day is Europe/Brussels (+01:00).
+  // 2026-12-03 market day is 2026-12-02T23:00Z .. 2026-12-03T23:00Z.
+  // Unit 15 is out only 2026-12-02T22:00Z .. 2026-12-02T23:00Z (00:00..01:00 Athens time, before CET midnight).
+  const grUnit = (n: number) => ({
+    area: eicOf('GR'),
+    areaTypes: 'BZN',
+    fuel: 'gas',
+    status: 'COMMISSIONED',
+    unitCode: `GR-U-${n}`,
+    unitMw: 400 - n * 5,
+    unitName: `GR UNIT ${n}`,
+  });
+  const grNotice = (n: number, start: string, end: string): SeedNotice => ({
+    area: eicOf('GR'),
+    areaTypes: 'BZN',
+    assetCodes: `GR-U-${n}`,
+    assetNames: `GR UNIT ${n}`,
+    assetType: 'GENERATION',
+    dataset: 'generation_outages',
+    fuel: 'gas',
+    instance: `gr-notice-${n}`,
+    month: '2026-12',
+    segments: [[sec(start), sec(end), 0]],
+    type: 'Planned',
+  });
+  const tools = useTools(
+    {
+      units: Array.from({ length: 15 }, (_, i) => grUnit(i + 1)),
+      notices: [
+        ...Array.from({ length: 14 }, (_, i) =>
+          grNotice(i + 1, '2026-12-02T23:00Z', '2026-12-03T23:00Z'),
+        ),
+        grNotice(15, '2026-12-02T22:00Z', '2026-12-02T23:00Z'),
+      ],
+      series: [price('GR', '2026-12-02T23:00Z', times(24, 110))],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('uses market-day offset timestamps in the follow-up search_outages call so non-CET zones match exactly', async () => {
+    const answer = await tools.call(getPriceDrivers, {
+      area: 'GR',
+      date: '2026-12-03',
+      include: ['outages'],
+    });
+    expect(answer.data.outages.units).toBe(14);
+    expect(answer.data.outages.largest_units).toHaveLength(10);
+    const expectedNote =
+      'outages.largest_units lists 10 of 14 units. For all of them, call eurogrid_search_outages with areas ["GR"], from "2026-12-03T00:00:00+01:00", to "2026-12-04T00:00:00+01:00", units_limit 14 and limit 0.';
+    expect(answer.data.notes).toContain(expectedNote);
+    expect(missingFromText(answer)).toEqual([]);
+
+    // Plain local date for GR includes the 15th unit (00:00-01:00 Athens time).
+    const plain = await tools.call(searchOutages, {
+      areas: ['GR'],
+      from: '2026-12-03',
+      to: '2026-12-03',
+      limit: 0,
+      units_limit: 20,
+    });
+    expect(plain.data.totals.largest_units).toHaveLength(15);
+
+    // Exact follow-up call from the note matches the 14 market-day units identically.
+    const followUp = await tools.call(searchOutages, {
+      areas: ['GR'],
+      from: '2026-12-03T00:00:00+01:00',
+      to: '2026-12-04T00:00:00+01:00',
+      units_limit: 14,
+      limit: 0,
+    });
+    expect(followUp.data.totals.largest_units).toHaveLength(14);
+    expect(followUp.data.totals.largest_units.slice(0, 10)).toEqual(
+      answer.data.outages.largest_units,
+    );
+    expect(followUp.data.notice).toBeUndefined();
+  });
+});
+
+describe('published zeros (R8)', () => {
+  // Moldova market clock is Europe/Chisinau (+02:00 in December).
+  // Seed 29 days from 2026-11-11 (22:00Z on Nov 10) through 2026-12-09 (22:00Z on Dec 9).
+  const START = '2026-11-10T22:00Z';
+  const daily = (valueOn: (day: string, hour: number) => number | null) =>
+    Array.from({ length: 30 }, (_, d) => {
+      const date = new Date(Date.UTC(2026, 10, 11 + d)).toISOString().slice(0, 10);
+      return Array.from({ length: 24 }, (_, hour) => valueOn(date, hour));
+    }).flat();
+
+  const tools = useTools(
+    {
+      series: [
+        // MD: prices all positive; 2026-12-08 (Tue) has load_forecast 0 at 00:00 and 01:00;
+        // 2026-11-29 (Sun, weekend!) has load_forecast 0 at 05:00;
+        // 2026-12-04 (Fri, weekday) has load_forecast 0 at 06:00 AND null at 12:00 (NaN-skipped from whole_day);
+        // 2026-12-09 (Wed) has normal load_forecast 800 everywhere, actual load has 0 at 03:00.
+        price(
+          'MD',
+          START,
+          daily((_, hour) => 200 + hour * 5),
+        ),
+        {
+          column: 'load',
+          dataset: 'load_forecast',
+          ...of(
+            'MD',
+            START,
+            daily((date, hour) => {
+              if (date === '2026-12-08' && (hour === 0 || hour === 1)) return 0;
+              if (date === '2026-11-29' && hour === 5) return 0;
+              if (date === '2026-12-04' && hour === 6) return 0;
+              if (date === '2026-12-04' && hour === 12) return null;
+              return 800;
+            }),
+          ),
+        },
+        {
+          column: 'day_ahead',
+          dataset: 'net_positions',
+          ...of(
+            'MD',
+            START,
+            daily(() => 0),
+          ),
+        },
+        {
+          column: 'load',
+          dataset: 'load',
+          ...of(
+            'MD',
+            '2026-12-08T22:00Z',
+            Array.from({ length: 24 }, (_, hour) => (hour === 3 ? 0 : 750)),
+          ),
+        },
+        // DE-LU: normal non-zero load_forecast, but 0 in price, solar, wind, and net_position (negative control).
+        price(
+          'DE_LU',
+          '2026-11-10T23:00Z',
+          daily((_, hour) => (hour === 12 ? 0 : 50)),
+        ),
+        {
+          column: 'load',
+          dataset: 'load_forecast',
+          ...of(
+            'DE_LU',
+            '2026-11-10T23:00Z',
+            daily(() => 50000),
+          ),
+        },
+        {
+          column: 'day_ahead',
+          dataset: 'wind_solar_forecast',
+          item: 'solar',
+          ...of(
+            'DE_LU',
+            '2026-11-10T23:00Z',
+            daily((_, hour) => (hour < 6 ? 0 : 5000)),
+          ),
+        },
+        {
+          column: 'day_ahead',
+          dataset: 'wind_solar_forecast',
+          item: 'wind_onshore',
+          ...of(
+            'DE_LU',
+            '2026-11-10T23:00Z',
+            daily(() => 0),
+          ),
+        },
+        {
+          column: 'day_ahead',
+          dataset: 'net_positions',
+          ...of(
+            'DE_LU',
+            '2026-11-10T23:00Z',
+            daily(() => 0),
+          ),
+        },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps published zero values and arithmetic unchanged and emits no zero-value note on wind, solar, price, or net-position zeros', async () => {
+    const md = await tools.call(getPriceDrivers, { area: 'Moldova', date: '2026-12-08' });
+    expect(md.data.rows.slice(0, 2)).toMatchObject([
+      { start: '2026-12-08T00:00:00+02:00', load_forecast_mw: 0 },
+      { start: '2026-12-08T01:00:00+02:00', load_forecast_mw: 0 },
+    ]);
+    expect(missingFromText(md)).toEqual([]);
+
+    const de = await tools.call(getPriceDrivers, { area: 'DE-LU', date: '2026-12-08' });
+    expect(de.data.notes.join('\n')).not.toContain('published 0');
+    expect(missingFromText(de)).toEqual([]);
+  });
+
+  it('warns on market-day load_forecast zeros while ignoring excluded weekend and NaN-skipped days', async () => {
+    const md = await tools.call(getPriceDrivers, { area: 'Moldova', date: '2026-12-08' });
+    const note =
+      'Day-ahead load forecast: published 0 for MD (2026-12-08T00:00:00+02:00 to 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(md.data.notes).toContain(note);
+    expect(md.text).toContain(note);
+    // Neither 2026-11-29 (Sunday) nor 2026-12-04 (NaN-skipped at 12:00) entered usual.
+    expect(md.data.notes.join('\n')).not.toContain('2026-11-29');
+    expect(md.data.notes.join('\n')).not.toContain('2026-12-04');
+    expect(missingFromText(md)).toEqual([]);
+  });
+
+  it('warns when a like day included in usual has load_forecast zeros, and on measured load zeros only with actuals', async () => {
+    const forecastOnly = await tools.call(getPriceDrivers, {
+      area: 'Moldova',
+      date: '2026-12-09',
+    });
+    const forecastNote =
+      'Day-ahead load forecast: published 0 for MD (2026-12-08T00:00:00+02:00 to 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(forecastOnly.data.notes).toContain(forecastNote);
+    expect(forecastOnly.data.notes.join('\n')).not.toContain('Actual total load: published 0');
+    expect(forecastOnly.data.notes.join('\n')).not.toContain('2026-11-29');
+    expect(forecastOnly.data.notes.join('\n')).not.toContain('2026-12-04');
+    expect(missingFromText(forecastOnly)).toEqual([]);
+
+    const withActuals = await tools.call(getPriceDrivers, {
+      area: 'Moldova',
+      date: '2026-12-09',
+      include: ['actuals'],
+    });
+    const loadNote =
+      'Actual total load: published 0 for MD (2026-12-09T03:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(withActuals.data.notes).toContain(forecastNote);
+    expect(withActuals.data.notes).toContain(loadNote);
+    expect(withActuals.text).toContain(loadNote);
+    expect(missingFromText(withActuals)).toEqual([]);
+  });
+});
+
+describe('coverage gaps on a patchy single day (characterization)', () => {
+  // 30 alternating 15-minute gaps on one market day across all 4 forecast datasets = 120 gaps (> 100).
+  const patchy = Array.from({ length: 96 }, (_, i) => (i < 60 && i % 2 === 1 ? null : 50));
+  const base = {
+    area: eicOf('FR'),
+    minutes: 15,
+    start: '2026-07-06T22:00Z',
+    values: patchy,
+  };
+  const patchyTools = useTools(
+    {
+      series: [
+        { ...base, dataset: 'prices', column: 'price', currency: 'EUR', item: 'day_ahead' },
+        { ...base, dataset: 'load_forecast', column: 'load' },
+        { ...base, dataset: 'wind_solar_forecast', column: 'day_ahead', item: 'solar' },
+        { ...base, dataset: 'net_positions', column: 'day_ahead' },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('refuses gaps_limit and leaves every gap uncut even above 100 gaps total', async () => {
+    const refused = await patchyTools.call(getPriceDrivers, {
+      area: 'France',
+      date: '2026-07-07',
+      gaps_limit: 5,
+    });
+    expect(refused.error?.reason).toBe('invalid_arguments');
+    expect(refused.error?.message).toContain('gaps_limit');
+
+    const answer = await patchyTools.call(getPriceDrivers, { area: 'France', date: '2026-07-07' });
+    expect(answer.error).toBeUndefined();
+    expect(answer.data.coverage).toHaveLength(4);
+    for (const entry of answer.data.coverage) {
+      expect(entry.gaps).toHaveLength(30);
+      expect(entry).not.toHaveProperty('gaps_total');
+    }
+    expect(answer.data.notice).toBeUndefined();
+    expect(missingFromText(answer)).toEqual([]);
   });
 });

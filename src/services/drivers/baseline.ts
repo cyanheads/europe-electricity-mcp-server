@@ -51,14 +51,64 @@ export interface Usual {
 export function usualOver(
   series: DriverSeries,
   cells: Timeline,
-  { likeDays }: Baseline,
+  baseline: Baseline,
   zone: string,
 ): Usual {
+  const grids = likeDayGrids(cells, baseline, zone);
+  const days: Usual['days'] = {};
+  const figures = figuresOf(series, (t, field) => {
+    let sum = 0;
+    let minutes = 0;
+    const included = includedOn(t, grids);
+    for (const { grid, values } of included) {
+      for (const [i, value] of values.entries()) {
+        sum += value * (grid.minutes[i] as number);
+        minutes += grid.minutes[i] as number;
+      }
+    }
+    if (included.length > 0) days[field] = included.length;
+    return sum / minutes;
+  });
+  return { days, figures };
+}
+
+/**
+ * Timestamps (Unix seconds) of published 0 intervals in `t` that entered `usualOver()` for `cells` — i.e., overlapping a
+ * cell on a like day with no NaN across `cells`.
+ */
+export function usualZeroStarts(
+  t: Timeline,
+  cells: Timeline,
+  baseline: Baseline,
+  zone: string,
+): number[] {
+  const found: number[] = [];
+  for (const { grid } of includedOn(t, likeDayGrids(cells, baseline, zone))) {
+    let first = 0;
+    for (let b = 0; b < grid.start.length; b++) {
+      const from = grid.start[b] as number;
+      const to = from + (grid.minutes[b] as number) * 60;
+      while (
+        first < t.start.length &&
+        (t.start[first] as number) + (t.minutes[first] as number) * 60 <= from
+      ) {
+        first++;
+      }
+      for (let i = first; i < t.start.length && (t.start[i] as number) < to; i++) {
+        const at = t.start[i] as number;
+        if (t.value[i] === 0 && found.at(-1) !== at) found.push(at);
+      }
+    }
+  }
+  return found;
+}
+
+function likeDayGrids(cells: Timeline, { likeDays }: Baseline, zone: string): Timeline[] {
   // On a day with 25 hours one clock time comes twice, and counts once here.
   const clock = new Map(
     Array.from(cells.start, (at, i) => [toLocal(at, zone) % DAY, cells.minutes[i] as number]),
   );
-  const grids = likeDays.map((midnight) => {
+  return likeDays.map((midnight) => {
     // A clock time that the change to summer time skips doesn't exist on that day.
     const times = [...clock].filter(([time]) => {
       const local = midnight + time;
@@ -68,25 +118,19 @@ export function usualOver(
     const minutes = Uint16Array.from(times, ([, length]) => length);
     return { start, minutes, value: new Float64Array(times.length) };
   });
+}
 
-  const days: Usual['days'] = {};
-  const figures = figuresOf(series, (t, field) => {
-    let sum = 0;
-    let minutes = 0;
-    let counted = 0;
-    for (const grid of grids) {
-      const values = onGrid(t, grid);
-      if (values.length === 0 || values.some(Number.isNaN)) continue;
-      for (const [i, value] of values.entries()) {
-        sum += value * (grid.minutes[i] as number);
-        minutes += grid.minutes[i] as number;
-      }
-      counted++;
-    }
-    if (counted > 0) days[field] = counted;
-    return sum / minutes;
-  });
-  return { days, figures };
+function includedOn(
+  t: Timeline,
+  grids: readonly Timeline[],
+): { grid: Timeline; values: Float64Array }[] {
+  const included: { grid: Timeline; values: Float64Array }[] = [];
+  for (const grid of grids) {
+    const values = onGrid(t, grid);
+    if (values.length === 0 || values.some(Number.isNaN)) continue;
+    included.push({ grid, values });
+  }
+  return included;
 }
 
 /** The newest of the 28 days with a price below 0, and the days after it that can't be told about: some of their prices are missing. */

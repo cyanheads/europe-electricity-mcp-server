@@ -24,6 +24,10 @@ import type {
 } from '@/services/types.js';
 
 const CREDIT = 'Source: ENTSO-E Transparency Platform';
+/** Default gap budget shared across coverage entries that have gaps. */
+const DEFAULT_GAP_BUDGET = 100;
+/** Floor per gapped entry under default sharing so each patchy series shows its earliest holes. */
+const MIN_GAPS_PER_ENTRY = 3;
 
 /** What the answers call each area type. */
 export const AREA_TYPES = { BZN: 'price_zone', CTY: 'country', CTA: 'control_area' } as const;
@@ -91,6 +95,8 @@ export async function buildSeriesEnvelope(
   parts: AnswerParts & {
     coverage: readonly AreaCoverage[];
     defaulted: boolean;
+    /** Gaps to list per coverage entry: a number caps each entry, `'all'` leaves gaps uncut, undefined uses default sharing. */
+    gapsLimit?: number | 'all' | undefined;
     searched: readonly EnsureResult[];
     window: { from: string; to: string };
   },
@@ -129,11 +135,14 @@ export async function buildSeriesEnvelope(
       ...(explained?.notes ?? []),
     ],
   });
+  const cap = gapCap(entries, parts.gapsLimit);
   return {
     ...envelope,
     window,
     coverage: coverage.map(({ entry, zone }, i) => {
       const issues = explained?.issues[i] ?? [];
+      const isCut = cap !== undefined && entry.gaps.length > cap;
+      const listed = isCut ? entry.gaps.slice(0, cap) : entry.gaps;
       return {
         area: entry.area,
         dataset: entry.dataset,
@@ -142,11 +151,12 @@ export async function buildSeriesEnvelope(
         intervals_expected: entry.expected,
         intervals_present: entry.present,
         newest: entry.newest === null ? null : formatLocal(entry.newest, zone),
-        gaps: entry.gaps.map(({ span, state }) => ({
+        gaps: listed.map(({ span, state }) => ({
           start: formatLocal(span.from, zone),
           end: formatLocal(span.to, zone),
           state,
         })),
+        ...(isCut && { gaps_total: entry.gaps.length }),
         ...(issues.length > 0 && {
           may_explain: issues.map(({ id, reported, title, updated, url }) => ({
             id,
@@ -159,6 +169,18 @@ export async function buildSeriesEnvelope(
       };
     }),
   };
+}
+
+/** Per-entry gap cap, or undefined when gap lists stay uncut. */
+function gapCap(
+  entries: readonly CoverageEntry[],
+  gapsLimit: number | 'all' | undefined,
+): number | undefined {
+  if (gapsLimit === 'all') return undefined;
+  if (gapsLimit !== undefined) return gapsLimit;
+  const withGaps = entries.filter(({ gaps }) => gaps.length > 0).length;
+  if (withGaps === 0) return undefined;
+  return Math.max(MIN_GAPS_PER_ENTRY, Math.floor(DEFAULT_GAP_BUDGET / withGaps));
 }
 
 /**
@@ -199,6 +221,22 @@ export function notify(ctx: Context, ...notices: readonly (string | undefined)[]
 export function loadingNotice({ pending_files: files }: Envelope): string | undefined {
   if (files.length === 0) return;
   return `Not loaded yet: ${files.join(', ')}. Until then the answer covers the loaded files only. Repeat the same call to continue; where notes says why a file failed, see to that first.`;
+}
+
+/** For `notify()`: how many gaps are listed when any coverage entry is cut, and the `gaps_limit` that lists them all. */
+export function gapsNotice({
+  coverage,
+}: {
+  coverage: readonly { gaps: readonly unknown[]; gaps_total?: number | undefined }[];
+}): string | undefined {
+  const cut = coverage.flatMap(({ gaps_total }) => (gaps_total === undefined ? [] : [gaps_total]));
+  if (cut.length === 0) return;
+  const listed = coverage.reduce((sum, entry) => sum + entry.gaps.length, 0);
+  const total = coverage.reduce((sum, entry) => sum + (entry.gaps_total ?? entry.gaps.length), 0);
+  const maxTotal = Math.max(...cut);
+  const noun = total === 1 ? 'gap' : 'gaps';
+  const ask = total === 1 ? 'To list it' : 'For all of them';
+  return `Coverage lists ${listed} of ${total} ${noun}. ${ask}, pass gaps_limit ${maxTotal}.`;
 }
 
 /** What an area with several types is read as: the zone for what is priced or filed per zone, else the country (R12). */

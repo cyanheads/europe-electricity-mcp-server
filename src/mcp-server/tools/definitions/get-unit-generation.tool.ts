@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
   buildSeriesEnvelope,
+  gapsNotice,
   loadingNotice,
   notify,
   point,
@@ -20,6 +21,7 @@ import {
   WINDOW_ERRORS,
 } from '@/mcp-server/tools/errors.js';
 import {
+  gapsLimitInput,
   nameMisses,
   offsetInput,
   requiredListInput,
@@ -171,6 +173,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     resolution: resolutionInput(),
     limit: LIMIT.schema,
     offset: offsetInput,
+    gaps_limit: gapsLimitInput,
     stage: stageInput,
   }),
   inputAliases: { ...WINDOW_ALIASES, plant: 'units', plants: 'units', unit: 'units' },
@@ -285,6 +288,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
       searched,
       window: windowBounds(input, windows),
       ensured: [registry.ensured, ensured],
+      gapsLimit: input.gaps_limit,
       resolution: {
         areas: [...areas.values()].map((record) => ({ input: null, record })),
         notes: [],
@@ -327,6 +331,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
           `"${name}" fits ${plants} plants${plants > candidates.length ? `, of which ambiguous lists ${candidates.length}` : ''}. Pass the code of the one you mean.`,
       ),
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return {

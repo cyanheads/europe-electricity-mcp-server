@@ -69,8 +69,16 @@ export async function stageWindow<R extends { start: string }>(
   const rowCount = await countRows(sources, ctx.signal);
   if (rowCount === 0) return { notice: 'No table was made, because there are no rows.' };
 
-  // Those that shape the page say nothing about the table, which always holds the published intervals.
-  const { limit: _l, offset: _o, resolution: _r, stage: _s, ...asked } = input;
+  // Those that shape the page, coverage or totals list say nothing about the table, which always holds the published intervals.
+  const {
+    gaps_limit: _g,
+    limit: _l,
+    offset: _o,
+    resolution: _r,
+    stage: _s,
+    units_limit: _u,
+    ...asked
+  } = input;
   const schema = Object.entries<ColumnType | undefined>(columns).flatMap(([name, type]) =>
     type ? { name, type } : [],
   );

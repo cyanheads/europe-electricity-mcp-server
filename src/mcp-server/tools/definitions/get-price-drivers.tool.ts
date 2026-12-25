@@ -31,6 +31,7 @@ import {
   newestMarketDay,
   resolveAreaWindows,
 } from '@/mcp-server/tools/windows.js';
+import { timelineZeroSpan, timestampZeroSpan, zeroNote } from '@/mcp-server/tools/zero-notes.js';
 import { getServices } from '@/services/app-services.js';
 import { newestInterval, readSeries, type SeriesQuery } from '@/services/cache/reader.js';
 import { filesRead, type ReadSlice, withFiles } from '@/services/cache/serve-call.js';
@@ -39,6 +40,7 @@ import {
   baselineOf,
   lastNegativeDay,
   usualOver,
+  usualZeroStarts,
 } from '@/services/drivers/baseline.js';
 import {
   type DriverField,
@@ -410,6 +412,15 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
         };
       })
       .filter(({ usual_days: days, values }) => days > 0 || Object.keys(values).length > 0);
+    const loadForecast = forecasts.load_forecast_mw;
+    const loadForecastZeros = loadForecast
+      ? [
+          ...loadForecast.start.filter(
+            (at, i) => at >= day.from && at < day.to && loadForecast.value[i] === 0,
+          ),
+          ...periods.flatMap(({ cells }) => usualZeroStarts(loadForecast, cells, baseline, zone)),
+        ]
+      : [];
     const neighbours = compareNeighbours(
       {
         currency: own?.currency,
@@ -441,6 +452,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
+      gapsLimit: 'all',
       coverage,
       notes: [
         ...missingNotes(
@@ -455,6 +467,13 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
             ]
           : []),
         ...(conditions.some(({ usual_days: days }) => days > 0) ? [usualNote(baseline)] : []),
+        ...zeroNote('load_forecast', [timestampZeroSpan(record.code, loadForecastZeros, zone)]),
+        ...(measured.actual_load_mw
+          ? zeroNote('load', [timelineZeroSpan(record.code, measured.actual_load_mw, zone)])
+          : []),
+        ...(outages && outages.units > outages.largest_units.length
+          ? [outageUnitsNote(outages, record.code, day, zone)]
+          : []),
         // Until every file is there, days and neighbours that seem absent may still come.
         ...(pending.length === 0
           ? [
@@ -631,6 +650,18 @@ async function readOutages(
     span,
   );
   return { units: units.length, by_fuel: byFuel, largest_units: units.slice(0, LARGEST_UNITS) };
+}
+
+/** Points to `eurogrid_search_outages` when more units were out than `largest_units` lists, using the market day's offset bounds. */
+function outageUnitsNote(
+  outages: z.infer<typeof outagesSchema>,
+  code: string,
+  day: Span,
+  zone: string,
+): string {
+  const from = formatLocal(day.from, zone);
+  const to = formatLocal(day.to, zone);
+  return `outages.largest_units lists ${outages.largest_units.length} of ${outages.units} units. For all of them, call eurogrid_search_outages with areas ["${code}"], from "${from}", to "${to}", units_limit ${outages.units} and limit 0.`;
 }
 
 /** Which outages are missing. A day has two months where it crosses into the next one in UTC. */

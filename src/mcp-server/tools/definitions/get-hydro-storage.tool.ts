@@ -9,6 +9,7 @@ import { DATASETS } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
   buildSeriesEnvelope,
+  gapsNotice,
   loadingNotice,
   notify,
   utcDate,
@@ -17,6 +18,7 @@ import { AREA_ERRORS, LOAD_ERRORS } from '@/mcp-server/tools/errors.js';
 import {
   AREAS_ALIASES,
   areasInput,
+  gapsLimitInput,
   offsetInput,
   resolveAreaInput,
   textInput,
@@ -30,6 +32,7 @@ import {
 import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { isUnsettled } from '@/mcp-server/tools/windows.js';
+import { type ZeroSpan, zeroNote } from '@/mcp-server/tools/zero-notes.js';
 import { getServices } from '@/services/app-services.js';
 import { readStorageLevels } from '@/services/cache/reader.js';
 import { withFiles } from '@/services/cache/serve-call.js';
@@ -97,6 +100,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
     offset: offsetInput.describe(
       'Rows to skip. For the next page pass `next_offset` with the same arguments. When from_week and to_week were both left out, keep them left out.',
     ),
+    gaps_limit: gapsLimitInput,
   }),
   // A date stands for its week here, so the names of a window's ends in the other tools fit too.
   inputAliases: { ...AREAS_ALIASES, ...WEEK_ALIASES },
@@ -175,6 +179,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
       resolution,
       ensured: [ensured],
       searched: [ensured],
+      gapsLimit: input.gaps_limit,
       defaulted: input.to_week === undefined,
       window: { from: weekLabel(window.from), to: weekLabel(window.to) },
       coverage: await eachSlice(areas, ctx.signal, (area) => ({
@@ -186,6 +191,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
         ...((asked.from ?? window.from) < firstWeekOf(FIRST_YEAR)
           ? [`The published data begins in ${FIRST_YEAR}.`]
           : []),
+        ...zeroNote('hydro_storage', areas.map(hydroZeroSpan)),
         ...(pending || !window.isOpen ? [] : overdueNotes(areas, now)),
       ],
     });
@@ -199,6 +205,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
       isOpenPage
         ? `Also pass to_week ${envelope.window.to}, so that a new week can't shift the rows.`
         : undefined,
+      gapsNotice(envelope),
     );
     return { ...envelope, ...page };
   },
@@ -349,6 +356,28 @@ function weeklyCoverage(
 
 function weeksOf({ from, to }: { from: Week; to: Week }): Week[] {
   return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+/** First and last ISO week with published 0 among returned rows in `span` and the comparison weeks used by them. */
+function hydroZeroSpan({ record, span, stored }: AreaLevels): ZeroSpan | undefined {
+  let first = Number.POSITIVE_INFINITY;
+  let last = Number.NEGATIVE_INFINITY;
+  const note = (week: Week) => {
+    if (week < first) first = week;
+    if (week > last) last = week;
+  };
+  for (const week of weeksOf(span)) {
+    if (!stored.has(week)) continue;
+    if (stored.get(week) === 0) note(week);
+    if (stored.get(week - 1) === 0) note(week - 1);
+    const { number, year } = yearAndNumber(week);
+    for (let past = FIRST_YEAR; past < year; past++) {
+      const earlier = weekOf(past, number);
+      if (earlier !== undefined && stored.get(earlier) === 0) note(earlier);
+    }
+  }
+  if (!Number.isFinite(first)) return;
+  return { area: record.code, first: weekLabel(first), last: weekLabel(last) };
 }
 
 /** Says which areas have fallen behind, since their newest week stands beside newer ones of others. */

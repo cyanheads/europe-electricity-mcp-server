@@ -874,8 +874,9 @@ describe('offered day-ahead transfer capacity', () => {
     const uk = fr.data.borders.find((b: { code: string }) => b.code === 'UK');
     expect(uk).not.toHaveProperty('hours_export_compared');
     expect(fr.data.notes).toContain(
-      'No offered day-ahead transfer capacity is published for DE, IT-NORTH, UK in this window.',
+      'No offered day-ahead transfer capacity is published for DE, IT-NORTH, UK in this window. For DE, pass a price zone as counterpart. For IT-NORTH, pass "Italy" as counterpart.',
     );
+    expect(missingFromText(fr)).toEqual([]);
 
     for (const [area, missingCode] of [
       ['DE', 'FR'],
@@ -1144,6 +1145,229 @@ describe('offered day-ahead transfer capacity', () => {
   });
 });
 
+describe('offered-capacity counterpart and country-only level hints', () => {
+  const sched = (from: string, to: string, start: string, values: Values): SeedSeries => ({
+    area: eicOf(from),
+    column: 'day_ahead',
+    dataset: 'schedules',
+    minutes: 60,
+    partner: eicOf(to),
+    start,
+    values,
+  });
+  const offer = (from: string, to: string, start: string, values: Values): SeedSeries => ({
+    area: eicOf(from),
+    column: 'offered',
+    dataset: 'offered_capacity',
+    minutes: 60,
+    partner: eicOf(to),
+    start,
+    values,
+  });
+  const pair = (a: string, b: string, start: string) => [
+    sched(a, b, start, [200, 200]),
+    sched(b, a, start, [50, 50]),
+  ];
+
+  const START = '2026-12-10T00:00Z';
+  const GAP = '2026-12-10T04:00Z';
+  const tools = useTools(
+    {
+      series: [
+        // PL borders: LT & SE4 have offers; CZ, DE, SE, SK, UA do not.
+        ...pair('PL', 'LT', START),
+        offer('PL', 'LT', START, [500, 500]),
+        ...pair('PL', 'SE', START),
+        ...pair('PL', 'SE4', START),
+        offer('PL', 'SE4', START, [600, 600]),
+        ...pair('PL', 'CZ', START),
+        ...pair('PL', 'DE', START),
+        ...pair('PL', 'SK', START),
+        ...pair('PL', 'UA', START),
+        // NL borders: NO2 has offers; BE, DE, DK, NO, UK do not.
+        ...pair('NL', 'BE', START),
+        ...pair('NL', 'DE', START),
+        ...pair('NL', 'DK', START),
+        ...pair('NL', 'NO', START),
+        ...pair('NL', 'NO2', START),
+        offer('NL', 'NO2', START, [700, 700]),
+        ...pair('NL', 'UK', START),
+        // FI borders: EE has offers; NO4 and SE do not.
+        ...pair('FI', 'EE', START),
+        offer('FI', 'EE', START, [1000, 1000]),
+        ...pair('FI', 'NO4', START),
+        ...pair('FI', 'SE', START),
+        // LT <-> SE / SE4
+        ...pair('LT', 'SE', START),
+        ...pair('LT', 'SE4', START),
+        offer('LT', 'SE4', START, [700, 700]),
+        // GB (BZN) <-> NO / NO2 and UK (CTY-only) <-> NO / FR
+        ...pair('GB', 'NO', START),
+        ...pair('GB', 'NO2', START),
+        offer('GB', 'NO2', START, [1400, 1400]),
+        ...pair('UK', 'NO', START),
+        ...pair('UK', 'FR', START),
+        // Country-only DE <-> NO and LU <-> DE
+        ...pair('DE', 'NO', START),
+        ...pair('LU', 'DE', START),
+        // FR <-> CH (non-hinted), FR <-> IT / IT-NORTH, AT <-> IT-NORTH, GR <-> IT-SOUTH
+        ...pair('FR', 'CH', START),
+        ...pair('FR', 'IT', START),
+        offer('FR', 'IT', START, [3000, 3000]),
+        ...pair('FR', 'IT-NORTH', START),
+        ...pair('AT', 'IT-NORTH', START),
+        ...pair('GR', 'IT-SOUTH', START),
+        // Internal Italian border IT-NORTH <-> IT-CNORTH: offer at START, absent at GAP.
+        ...pair('IT-NORTH', 'IT-CNORTH', START),
+        offer('IT-NORTH', 'IT-CNORTH', START, [4000, 4000]),
+        ...pair('IT-NORTH', 'IT-CNORTH', GAP),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+  const window = { from: '2026-12-10T00:00Z', to: '2026-12-10T02:00Z', limit: 0 };
+
+  it('returns offered capacity with no missing note when counterpart matches published level', async () => {
+    for (const [area, counterpart] of [
+      ['PL', 'SE4'],
+      ['NL', 'NO2'],
+      ['LT', 'SE4'],
+      ['GB', 'NO2'],
+      ['FR', 'Italy'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        counterpart,
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      expect(answer.data.borders[0]).toMatchObject({ hours_export_compared: 2 });
+      expect(answer.data.notes).toEqual([]);
+      expect(missingFromText(answer)).toEqual([]);
+    }
+  });
+
+  it('leaves non-hinted borders without level hints', async () => {
+    for (const [area, counterpart, code] of [
+      ['FR', 'CH', 'CH'],
+      ['NL', 'BE', 'BE'],
+      ['NL', 'UK', 'UK'],
+      ['UK', 'FR', 'FR'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        counterpart,
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      expect(answer.data.notes).toEqual([
+        `No offered day-ahead transfer capacity is published for ${code} in this window.`,
+      ]);
+      expect(missingFromText(answer)).toEqual([]);
+    }
+  });
+
+  it('advises passing a price zone as counterpart for single DE, NO, DK or SE borders on BZN areas', async () => {
+    for (const [area, counterpart, code] of [
+      ['PL', 'Sweden', 'SE'],
+      ['NL', 'Norway', 'NO'],
+      ['LT', 'Sweden', 'SE'],
+      ['GB', 'Norway', 'NO'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        counterpart,
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      expect(answer.data.notes).toEqual([
+        `No offered day-ahead transfer capacity is published for ${code} in this window. For ${code}, pass a price zone as counterpart.`,
+      ]);
+      expect(missingFromText(answer)).toEqual([]);
+    }
+  });
+
+  it('scopes omitted-counterpart price-zone hints to DE, NO, DK and SE only', async () => {
+    for (const [area, missingList, hinted] of [
+      ['PL', 'CZ, DE, SE, SK, UA', 'DE, SE'],
+      ['NL', 'BE, DE, DK, NO, UK', 'DE, DK, NO'],
+      ['FI', 'NO4, SE', 'SE'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      expect(answer.data.notes).toContain(
+        `No offered day-ahead transfer capacity is published for ${missingList} in this window. For ${hinted}, pass a price zone as counterpart.`,
+      );
+      expect(missingFromText(answer)).toEqual([]);
+    }
+  });
+
+  it('advises "Italy" as counterpart for external IT-NORTH/IT-SOUTH borders and never on internal Italian borders', async () => {
+    for (const [area, counterpart, code] of [
+      ['FR', 'IT-NORTH', 'IT-NORTH'],
+      ['AT', 'IT-NORTH', 'IT-NORTH'],
+      ['GR', 'IT-SOUTH', 'IT-SOUTH'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        counterpart,
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      expect(answer.data.notes).toEqual([
+        `No offered day-ahead transfer capacity is published for ${code} in this window. For ${code}, pass "Italy" as counterpart.`,
+      ]);
+      expect(missingFromText(answer)).toEqual([]);
+    }
+
+    const gapWindow = { from: '2026-12-10T04:00Z', to: '2026-12-10T06:00Z', limit: 0 };
+    const fromNorth = await tools.call(getFlows, {
+      area: 'IT-NORTH',
+      counterpart: 'IT-CNORTH',
+      basis: 'scheduled_day_ahead',
+      ...gapWindow,
+    });
+    expect(fromNorth.data.notes).toEqual([
+      'No offered day-ahead transfer capacity is published for IT-CNORTH in this window.',
+    ]);
+    expect(missingFromText(fromNorth)).toEqual([]);
+
+    const fromCentral = await tools.call(getFlows, {
+      area: 'IT-CNORTH',
+      counterpart: 'IT-NORTH',
+      basis: 'scheduled_day_ahead',
+      ...gapWindow,
+    });
+    expect(fromCentral.data.notes).toEqual([
+      'No offered day-ahead transfer capacity is published for IT-NORTH in this window.',
+    ]);
+    expect(missingFromText(fromCentral)).toEqual([]);
+  });
+
+  it('emits only the area price-zone hint for country-only areas with missing DE, NO, DK or SE borders', async () => {
+    for (const [area, counterpart, missingList] of [
+      ['DE', 'NO', 'NO'],
+      ['UK', 'NO', 'NO'],
+      ['UK', undefined, 'FR, NL, NO'],
+      ['LU', 'DE', 'DE'],
+    ] as const) {
+      const answer = await tools.call(getFlows, {
+        area,
+        ...(counterpart !== undefined && { counterpart }),
+        basis: 'scheduled_day_ahead',
+        ...window,
+      });
+      const note = `No offered day-ahead transfer capacity is published for ${missingList} in this window. Pass a price zone as area.`;
+      expect(answer.data.notes).toContain(note);
+      expect(answer.data.notes.join(' ')).not.toContain('as counterpart');
+      expect(missingFromText(answer)).toEqual([]);
+    }
+  });
+});
+
 describe('limits', () => {
   const tools = useTools(
     {
@@ -1180,5 +1404,37 @@ describe('limits', () => {
     const past = await tools.call(getFlows, { ...year, to: '2026-01-02' });
     expect(past.error?.reason).toBe('window_too_long');
     expect(past.error?.hint).toContain('from 2025-01-01 to 2026-01-01');
+  });
+});
+
+describe('gaps_limit wiring', () => {
+  const patchy = [100, null, 100, null, 100, null, 100, null, ...times(16, 100)];
+  const gapTools = useTools(
+    {
+      series: [
+        ...border('FR', 'ES', '2026-12-22T23:00Z', patchy, times(24, 50)),
+        ...border('FR', 'BE', '2026-12-22T23:00Z', times(24, 80), times(24, 40)),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts border gaps with gaps_limit and emits gapsNotice', async () => {
+    const answer = await gapTools.call(getFlows, {
+      area: 'FR',
+      from: '2026-12-23',
+      to: '2026-12-23',
+      limit: 0,
+      gaps_limit: 1,
+    });
+    const es = answer.data.coverage.find(({ area }: { area: string }) => area === 'ES');
+    const be = answer.data.coverage.find(({ area }: { area: string }) => area === 'BE');
+    expect(es.gaps).toHaveLength(1);
+    expect(es.gaps_total).toBe(4);
+    expect(be).not.toHaveProperty('gaps_total');
+    expect(answer.data.notice).toBe(
+      'Coverage lists 1 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(answer)).toEqual([]);
   });
 });

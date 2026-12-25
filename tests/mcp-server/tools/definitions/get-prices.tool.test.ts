@@ -740,3 +740,51 @@ describe('limits', () => {
     expect(halves.map(({ data }) => data.summary[0].intervals)).toEqual([7104 - 92, 92]);
   });
 });
+
+describe('gaps_limit wiring', () => {
+  // 5 alternating missing gaps plus a second-auction price in one gap, and a not-yet-published trailing gap.
+  const values = [10, null, 12, null, 14, null, 16, null, 18, null, 20, ...times(13, 22)];
+  const gapTools = useTools(
+    {
+      series: [
+        prices('DE_LU', '2026-12-23T23:00Z', values),
+        prices('DE_LU', '2026-12-23T23:00Z', [10, 99, ...times(22, null)], { item: 'day_ahead:2' }),
+        // 2026-12-26 is not yet published at now = 2026-12-24T05:00Z.
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts gaps with gaps_limit, composes gapsNotice with paging, and preserves second-auction and future notes', async () => {
+    const answer = await gapTools.call(getPrices, {
+      areas: ['DE-LU'],
+      from: '2026-12-24',
+      to: '2026-12-26',
+      limit: 5,
+      gaps_limit: 2,
+    });
+    expect(answer.data.coverage[0].gaps).toHaveLength(2);
+    expect(answer.data.coverage[0].gaps_total).toBe(6);
+    expect(answer.data.notice).toContain('For the next page pass offset 5');
+    expect(answer.data.notice).toContain(
+      'Coverage lists 2 of 6 gaps. For all of them, pass gaps_limit 6.',
+    );
+    // Domain notes still inspect all uncut gaps.
+    expect(answer.data.notes.join('\n')).toContain('price from the second auction for 1 interval');
+    expect(answer.data.notes.join('\n')).toContain('Some prices are not published yet.');
+    expect(missingFromText(answer)).toEqual([]);
+
+    const zero = await gapTools.call(getPrices, {
+      areas: ['DE-LU'],
+      from: '2026-12-24',
+      to: '2026-12-26',
+      limit: 0,
+      gaps_limit: 0,
+    });
+    expect(zero.data.coverage[0].gaps).toEqual([]);
+    expect(zero.data.coverage[0].gaps_total).toBe(6);
+    expect(zero.data.notes.join('\n')).toContain('price from the second auction for 1 interval');
+    expect(zero.data.notes.join('\n')).toContain('Some prices are not published yet.');
+    expect(missingFromText(zero)).toEqual([]);
+  });
+});

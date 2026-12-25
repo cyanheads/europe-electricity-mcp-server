@@ -628,3 +628,124 @@ describe('an answer', () => {
     await expect(call).rejects.toThrow('stopped by the caller');
   });
 });
+
+describe('published zeros (R8)', () => {
+  const SLOVAKIA = eicOf('SK');
+  const PORTUGAL = eicOf('PT');
+  const HUNGARY = eicOf('HU');
+  const CYPRUS = eicOf('CY');
+
+  const zeroTools = useTools(
+    {
+      capacity: [
+        // Slovakia: positive in 2025, every fuel 0 in 2026.
+        ...inYears(SLOVAKIA, 'nuclear', { 2025: 2474, 2026: 0 }),
+        ...inYears(SLOVAKIA, 'gas', { 2025: 1200, 2026: 0 }),
+        ...inYears(SLOVAKIA, 'solar', { 2025: 550, 2026: 0 }),
+        // Hungary: positive in 2024, every fuel 0 in 2025 and 2026 (tests range and multi-area grouping).
+        ...inYears(HUNGARY, 'gas', { 2024: 3800, 2025: 0, 2026: 0 }),
+        ...inYears(HUNGARY, 'solar', { 2024: 3200, 2025: 0, 2026: 0 }),
+        // Cyprus: 0 in every published year (no other positive year -> must stay silent).
+        ...inYears(CYPRUS, 'oil', { 2025: 0, 2026: 0 }),
+        // Portugal: hard_coal closed to 0 in 2022 while other fuels remain positive (negative control).
+        ...inYears(PORTUGAL, 'hard_coal', { 2021: 1756, 2022: 0 }),
+        ...inYears(PORTUGAL, 'gas', { 2021: 4500, 2022: 4500 }),
+        ...inYears(PORTUGAL, 'wind_onshore', { 2021: 5200, 2022: 5300 }),
+      ],
+      units: [
+        unit('U-ZERO-1', {
+          area: SLOVAKIA,
+          fuel: 'gas',
+          plantCode: 'P-ZERO',
+          plantName: 'Zero Plant',
+          unitMw: 0,
+          unitName: 'Zero 1',
+        }),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps published zero totals and changes unchanged and stays silent on single-fuel zeros and by-unit queries', async () => {
+    const sk = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia'],
+      years: [2025, 2026],
+    });
+    expect(sk.data.outcome).toBe('complete');
+    expect(sk.data.totals).toEqual([
+      { area: 'SK', year: 2025, mw: 4224 },
+      { area: 'SK', year: 2026, mw: 0 },
+    ]);
+    expect(sk.data.rows).toContainEqual({
+      area: 'SK',
+      fuel: 'nuclear',
+      year: 2026,
+      mw: 0,
+      change_mw: -2474,
+    });
+    expect(missingFromText(sk)).toEqual([]);
+
+    const pt = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Portugal'],
+      years: [2022],
+      fuels: ['hard_coal'],
+    });
+    expect(pt.data.notes).toEqual([]);
+
+    const cy = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Cyprus'],
+      years: [2026],
+    });
+    expect(cy.data.notes).toEqual([]);
+
+    const byUnit = await zeroTools.call(getInstalledCapacity, { by: 'unit', areas: ['Slovakia'] });
+    expect(byUnit.data.notes).toEqual([]);
+  });
+
+  it('warns when every fuel filed in a year is 0 while another published year is positive, including single-year and fuel-filtered calls', async () => {
+    const note =
+      'Installed generating capacity by fuel: published 0 for SK (2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    const both = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia'],
+      years: [2025, 2026],
+    });
+    expect(both.data.notes).toContain(note);
+    expect(both.text).toContain(note);
+    expect(missingFromText(both)).toEqual([]);
+
+    const singleYear = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia'],
+      years: [2026],
+    });
+    expect(singleYear.data.notes).toContain(note);
+    expect(zeroTools.loaded).toEqual(['installed_capacity all']);
+
+    const filtered = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia'],
+      years: [2026],
+      fuels: ['nuclear'],
+    });
+    expect(filtered.data.notes).toContain(note);
+    expect(missingFromText(filtered)).toEqual([]);
+
+    // Unmatched fuel returns no zero row for SK 2026, so the zero note does not fire.
+    const unmatched = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia'],
+      years: [2026],
+      fuels: ['lignite'],
+    });
+    expect(unmatched.data.notes.join('\n')).not.toContain('published 0');
+
+    // Multi-area and multi-year grouping into one note.
+    const grouped = await zeroTools.call(getInstalledCapacity, {
+      areas: ['Slovakia', 'Hungary', 'Cyprus'],
+      years: [2025, 2026],
+      limit: 0,
+    });
+    const expectedGrouped =
+      'Installed generating capacity by fuel: published 0 for SK (2026), HU (2025 to 2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(grouped.data.notes).toContain(expectedGrouped);
+    expect(grouped.text).toContain(expectedGrouped);
+    expect(missingFromText(grouped)).toEqual([]);
+  });
+});

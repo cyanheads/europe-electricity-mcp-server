@@ -233,6 +233,15 @@ export const offsetInput = z
     'Rows to skip. For the next page pass `next_offset` with the same arguments and, where the answer has one, the returned `window`.',
   );
 
+/** `gaps_limit`. */
+export const gapsLimitInput = z
+  .preprocess((value) => sentValue(value, spelledNumber), z.number().int().min(0).optional())
+  .meta({
+    description:
+      'Gaps to list per coverage entry. Default shares 100 gaps across entries with gaps, at least 3 each. 0 lists none; coverage still counts them in gaps_total.',
+    maximum: undefined,
+  });
+
 /** `stage`. Rows go to the table through `stageWindow()`. */
 export const stageInput = flagInput(
   'Also put every row of the window, at published resolution, in a table for SQL with eurogrid_dataframe_query. At most 2,000,000 rows.',

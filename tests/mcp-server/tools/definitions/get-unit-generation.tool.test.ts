@@ -701,3 +701,139 @@ describe('the newest seven days', () => {
     expect(data).toMatchObject({ outcome: 'complete', total_rows: 167 });
   });
 });
+
+describe('a plant with a retired unit sharing its name', () => {
+  const AT = eicOf('AT');
+  const HAUSLING = {
+    area: AT,
+    fuel: 'pumped_storage',
+    location: 'Zillertal',
+    plantCode: 'P-HAUSLING',
+    plantName: 'Häusling',
+  };
+  const retired = useTools(
+    {
+      series: [
+        hourly('U-HAUSLING-OLD', 'output', '2024-06-14T22:00Z', runs([24, 150]), AT),
+        hourly('U-HAUSLING-11', 'output', '2026-12-17T23:00Z', runs([24, 90]), AT),
+        hourly('U-HAUSLING-12', 'output', '2026-12-17T23:00Z', runs([24, 12]), AT),
+      ],
+      units: [
+        unit('U-HAUSLING-OLD', 'Häusling', {
+          ...HAUSLING,
+          status: 'COMMISSIONED',
+          unitMw: 420,
+          validFrom: sec('2011-07-01T00:00Z'),
+          validTo: sec('2024-12-12T00:00Z'),
+        }),
+        unit('U-HAUSLING-OLD', 'Häusling', {
+          ...HAUSLING,
+          status: 'DECOMMISSIONED',
+          unitMw: 420,
+          validFrom: sec('2024-12-12T00:00Z'),
+          validTo: null,
+        }),
+        unit('U-HAUSLING-11', 'Haeusling TU 11', {
+          ...HAUSLING,
+          status: 'COMMISSIONED',
+          unitMw: 210,
+          validFrom: sec('2024-12-12T00:00Z'),
+          validTo: null,
+        }),
+        unit('U-HAUSLING-12', 'Haeusling TU 12', {
+          ...HAUSLING,
+          status: 'COMMISSIONED',
+          unitMw: 210,
+          validFrom: sec('2024-12-12T00:00Z'),
+          validTo: null,
+        }),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('drops the silent retired unit with a note and returns active siblings in a current window', async () => {
+    const answer = await retired.call(getUnitGeneration, {
+      units: ['Häusling'],
+      from: '2026-12-18',
+      to: '2026-12-18',
+      resolution: 'day',
+    });
+    expect(answer.data.outcome).toBe('complete');
+    expect(answer.data.summary.map(({ code, output_mwh }: any) => [code, output_mwh])).toEqual([
+      ['U-HAUSLING-11', 2160],
+      ['U-HAUSLING-12', 288],
+    ]);
+    expect(answer.data.notes).toEqual([
+      'Left out, because the registry has them as not in service or without units in this window, and no output is published: Häusling (U-HAUSLING-OLD).',
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('still returns the retired unit’s output in a historical window when it was in service', async () => {
+    const answer = await retired.call(getUnitGeneration, {
+      units: ['Häusling'],
+      from: '2024-06-15',
+      to: '2024-06-15',
+      resolution: 'day',
+    });
+    expect(answer.data.outcome).toBe('complete');
+    expect(answer.data.summary.map(({ code, output_mwh }: any) => [code, output_mwh])).toEqual([
+      ['U-HAUSLING-OLD', 3600],
+    ]);
+    expect(answer.data.notes).toEqual([
+      'Left out, because the registry has them as not in service or without units in this window, and no output is published: Haeusling TU 11 (U-HAUSLING-11), Haeusling TU 12 (U-HAUSLING-12).',
+    ]);
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});
+
+describe('gaps_limit wiring', () => {
+  const patchy = [200, null, 200, null, 200, null, 200, null, ...Array(16).fill(200)];
+  const gapTools = useTools(
+    {
+      units: [plant('EPC1', 'Počerady'), plant('EPC2', 'Počerady 2')],
+      series: [
+        {
+          area: CZ,
+          column: 'output',
+          dataset: 'unit_generation',
+          item: 'U-EPC1',
+          minutes: 60,
+          start: '2026-12-17T23:00Z',
+          values: patchy,
+        },
+        {
+          area: CZ,
+          column: 'output',
+          dataset: 'unit_generation',
+          item: 'U-EPC2',
+          minutes: 60,
+          start: '2026-12-17T23:00Z',
+          values: Array(24).fill(200),
+        },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts unit coverage gaps, keeps gaps_total on unit-keyed entries, and emits gapsNotice', async () => {
+    const answer = await gapTools.call(getUnitGeneration, {
+      units: ['U-EPC1', 'U-EPC2'],
+      from: '2026-12-18',
+      to: '2026-12-18',
+      limit: 0,
+      gaps_limit: 1,
+    });
+    const epc1 = answer.data.coverage.find(({ unit }: { unit: string }) => unit === 'U-EPC1');
+    const epc2 = answer.data.coverage.find(({ unit }: { unit: string }) => unit === 'U-EPC2');
+    expect(epc1.gaps).toHaveLength(1);
+    expect(epc1.gaps_total).toBe(4);
+    expect(epc1).not.toHaveProperty('area');
+    expect(epc2).not.toHaveProperty('gaps_total');
+    expect(answer.data.notice).toBe(
+      'Coverage lists 1 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});

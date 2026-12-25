@@ -10,6 +10,7 @@ import {
   AREA_TYPES,
   type AreaCoverage,
   buildSeriesEnvelope,
+  gapsNotice,
   loadingNotice,
   notify,
   point,
@@ -25,6 +26,7 @@ import {
   AREA_ALIASES,
   areaInput,
   choiceInput,
+  gapsLimitInput,
   offsetInput,
   resolutionInput,
   resolveAreaInput,
@@ -221,6 +223,7 @@ export const getFlows = tool('eurogrid_get_flows', {
     resolution: resolutionInput(),
     limit: LIMIT.schema,
     offset: offsetInput,
+    gaps_limit: gapsLimitInput,
     stage: stageInput,
   }),
   inputAliases: { ...AREA_ALIASES, ...WINDOW_ALIASES },
@@ -376,6 +379,7 @@ export const getFlows = tool('eurogrid_get_flows', {
           ? [{ absent: [], failed: [], pending: [], ready: offered.ready, [Symbol.dispose]() {} }]
           : []),
       ],
+      gapsLimit: input.gaps_limit,
       coverage,
       // While a file is loading, what is absent says nothing about what is published.
       notes: shared.pending
@@ -433,6 +437,7 @@ export const getFlows = tool('eurogrid_get_flows', {
       loadingNotice(envelope),
       lowered,
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return {
@@ -692,20 +697,49 @@ async function loadOfferedCapacity(
   if (ensured.ready.length > 0 && !isUnsettled(ensured)) {
     const missing = enriched.flatMap(({ existing, offeredExports, offeredImports, partner }) => {
       if (existing.to <= FIRST_OFFERED_EPOCH) return [];
-      return hasValue(offeredExports) || hasValue(offeredImports) ? [] : [partner.code];
+      return hasValue(offeredExports) || hasValue(offeredImports) ? [] : [partner];
     });
     if (missing.length > 0) {
-      const hint = OFFERED_ZONE_HINT_CODES.has(record.code)
-        ? ' Pass a price zone as area.'
-        : OFFERED_ITALY_HINT_CODES.has(record.code)
-          ? ' Ask for "Italy" as area.'
-          : '';
+      const hints = offeredLevelHints(record, missing);
+      const hint = hints.length > 0 ? ` ${hints.join(' ')}` : '';
       notes.push(
-        `No offered day-ahead transfer capacity is published for ${missing.join(', ')} in this window.${hint}`,
+        `No offered day-ahead transfer capacity is published for ${missing.map(({ code }) => code).join(', ')} in this window.${hint}`,
       );
     }
   }
   return { borders: enriched, notes, ready: ensured.ready };
+}
+
+/** Level hints for missing offered capacity: zone vs country area/counterpart guidance. */
+function offeredLevelHints(record: AreaRecord, missing: readonly AreaRecord[]): string[] {
+  if (!record.types.includes('BZN')) {
+    const needsZone =
+      OFFERED_ZONE_HINT_CODES.has(record.code) ||
+      missing.some(({ code }) => OFFERED_ZONE_HINT_CODES.has(code));
+    return needsZone ? ['Pass a price zone as area.'] : [];
+  }
+  const hints: string[] = [];
+  if (
+    OFFERED_ITALY_HINT_CODES.has(record.code) &&
+    missing.some(({ country }) => country !== 'IT')
+  ) {
+    hints.push('Ask for "Italy" as area.');
+  }
+  const zoneCounterparts = missing.flatMap(({ code }) =>
+    OFFERED_ZONE_HINT_CODES.has(code) ? code : [],
+  );
+  if (zoneCounterparts.length > 0) {
+    hints.push(`For ${zoneCounterparts.join(', ')}, pass a price zone as counterpart.`);
+  }
+  if (record.country !== 'IT') {
+    const italyCounterparts = missing.flatMap(({ code }) =>
+      OFFERED_ITALY_HINT_CODES.has(code) ? code : [],
+    );
+    if (italyCounterparts.length > 0) {
+      hints.push(`For ${italyCounterparts.join(', ')}, pass "Italy" as counterpart.`);
+    }
+  }
+  return hints;
 }
 
 /** Start of the first UTC day on which any of the series has a value. */

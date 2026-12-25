@@ -30,6 +30,7 @@ import {
 import { type Page, pageNotice, pageOf, reported } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { spanOver } from '@/mcp-server/tools/windows.js';
+import { zeroNote } from '@/mcp-server/tools/zero-notes.js';
 import { getServices } from '@/services/app-services.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import { readCapacity } from '@/services/cache/reader.js';
@@ -237,6 +238,8 @@ function byFuel(
   const without = new Map<number, string[]>();
   /** One note for each area and year that lists fewer fuels than the year before. */
   const shorter: string[] = [];
+  /** Years per area where every filed fuel is 0 while another published year has positive capacity. */
+  const zeroYears = new Map<string, number[]>();
   let isShort = false;
   for (const [i, year] of years.entries()) {
     for (const eic of areas) {
@@ -256,6 +259,13 @@ function byFuel(
       );
       const isAsked = ({ fuel }: CapacityRow) => asked.fuels?.includes(fuel) ?? true;
       const wanted = inYear.filter(isAsked).sort((a, b) => fuelRank(a.fuel) - fuelRank(b.fuel));
+      if (
+        inYear.every((row) => row.mw === 0) &&
+        wanted.some((row) => row.mw === 0) &&
+        hasOtherPositiveYear(published, year)
+      ) {
+        zeroYears.set(code, [...(zeroYears.get(code) ?? []), year]);
+      }
       const gone = published
         .filter((row) => row.year === year - 1 && (row.mw ?? 0) > 0 && isAsked(row))
         .filter(({ fuel }) => !inYear.some((row) => row.fuel === fuel))
@@ -284,6 +294,11 @@ function byFuel(
     }
   }
 
+  const zeroSpans = areas.flatMap((eic) => {
+    const code = codeOf(eic);
+    const yrs = zeroYears.get(code);
+    return yrs ? { area: code, first: String(yrs[0]), last: String(yrs.at(-1)) } : [];
+  });
   const notes = [
     ...[...absent].map(
       ([year, codes]) =>
@@ -294,6 +309,7 @@ function byFuel(
         `No ${asked.fuels?.join(' or ')} is published for ${year}, though other fuels are: ${codes.join(', ')}.`,
     ),
     ...shorter,
+    ...zeroNote('installed_capacity', zeroSpans),
   ];
   return {
     notes,
@@ -311,6 +327,15 @@ function byFuel(
           ? 'Leave out fuels to see what these areas have.'
           : `Pass other years: the data begins in ${FIRST_YEAR}, and notes gives the newest year of each area.`,
   };
+}
+
+function hasOtherPositiveYear(published: readonly CapacityRow[], year: number): boolean {
+  const totals = new Map<number, number>();
+  for (const row of published) {
+    if (row.year === year || row.mw === null) continue;
+    totals.set(row.year, (totals.get(row.year) ?? 0) + row.mw);
+  }
+  return [...totals.values()].some((total) => total > 0);
 }
 
 function capacityOutcome(

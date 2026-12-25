@@ -7,7 +7,13 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import type { ColumnType } from '@cyanheads/mcp-ts-core/canvas';
 import { COAL_AND_GAS, resolveFuels } from '@/data/fuels.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
-import { buildSeriesEnvelope, loadingNotice, notify, point } from '@/mcp-server/tools/envelope.js';
+import {
+  buildSeriesEnvelope,
+  gapsNotice,
+  loadingNotice,
+  notify,
+  point,
+} from '@/mcp-server/tools/envelope.js';
 import {
   AREA_ERRORS,
   FUEL_ERRORS,
@@ -21,6 +27,7 @@ import {
   areasInput,
   choiceInput,
   fuelRank,
+  gapsLimitInput,
   listInput,
   offsetInput,
   resolutionInput,
@@ -41,6 +48,7 @@ import { pageNotice, pageOfSources, type RowSource, reported } from '@/mcp-serve
 import { formatAnswer } from '@/mcp-server/tools/render.js';
 import { checkStaging, type StagedColumn, stageWindow } from '@/mcp-server/tools/staging.js';
 import { type AreaWindow, isUnsettled, resolveAreaWindows } from '@/mcp-server/tools/windows.js';
+import { timestampZeroSpan, type ZeroSpan, zeroNote } from '@/mcp-server/tools/zero-notes.js';
 import { getServices } from '@/services/app-services.js';
 import type { SeriesColumn } from '@/services/cache/cache-db.js';
 import { newestInterval, readSeries } from '@/services/cache/reader.js';
@@ -205,6 +213,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
     resolution: resolutionInput(),
     limit: LIMIT.schema,
     offset: offsetInput,
+    gaps_limit: gapsLimitInput,
     stage: stageInput,
   }),
   inputAliases: { ...AREAS_ALIASES, ...WINDOW_ALIASES, fuel: 'fuels' },
@@ -275,9 +284,15 @@ export const getGeneration = tool('eurogrid_get_generation', {
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
+      gapsLimit: input.gaps_limit,
       coverage,
       notes: [
-        ...(input.source === 'actual' ? outputNotes(results, isShown) : []),
+        ...(input.source === 'actual'
+          ? [
+              ...outputNotes(results, isShown),
+              ...zeroNote('generation', results.map(generationZeroSpan)),
+            ]
+          : []),
         // While a file is loading, a fuel can be in the part that isn't here yet.
         ...(pending ? [] : absentFuelNotes(results, input.fuels ?? [], input.source)),
         ...overlapNotes(call.areas.map(({ record }) => record)),
@@ -317,6 +332,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
         ? 'summary has the totals of every country without its fuels. Name areas or fuels to get those.'
         : undefined,
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return {
@@ -629,6 +645,31 @@ function outputNotes(
         ]
       : []),
   ];
+}
+
+/**
+ * First and last interval where total measured output is 0 with at least two fuels reported, across all fuels the area
+ * reports (ignoring 1-fuel areas and intervals where only one fuel has a value while others are NaN).
+ */
+function generationZeroSpan({
+  fuels,
+  total,
+  window: { record, zone },
+}: AreaGeneration): ZeroSpan | undefined {
+  if (fuels.length < 2) return;
+  const zeros: number[] = [];
+  for (let i = 0; i < total.value.length; i++) {
+    if (total.value[i] !== 0) continue;
+    let present = 0;
+    for (const { main } of fuels) {
+      if (!Number.isNaN(main.value[i])) {
+        present++;
+        if (present >= 2) break;
+      }
+    }
+    if (present >= 2) zeros.push(total.start[i] as number);
+  }
+  return timestampZeroSpan(record.code, zeros, zone);
 }
 
 /** Intervals in which other fuels of the area have a value and this one has neither output nor consumption. */

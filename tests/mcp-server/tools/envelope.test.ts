@@ -7,6 +7,7 @@
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
+import { AREAS } from '@/data/areas.generated.js';
 import { getFlows } from '@/mcp-server/tools/definitions/get-flows.tool.js';
 import { getGeneration } from '@/mcp-server/tools/definitions/get-generation.tool.js';
 import { getHydroStorage } from '@/mcp-server/tools/definitions/get-hydro-storage.tool.js';
@@ -15,10 +16,12 @@ import { getLoad } from '@/mcp-server/tools/definitions/get-load.tool.js';
 import { getPriceDrivers } from '@/mcp-server/tools/definitions/get-price-drivers.tool.js';
 import { getPrices } from '@/mcp-server/tools/definitions/get-prices.tool.js';
 import { listReference } from '@/mcp-server/tools/definitions/list-reference.tool.js';
-import type { DatasetId } from '@/services/types.js';
+import { type AreaCoverage, buildSeriesEnvelope, gapsNotice } from '@/mcp-server/tools/envelope.js';
+import type { AreaRecord, CoverageEntry, DatasetId } from '@/services/types.js';
 import { eicOf, publishedPrices } from '../../fixtures/published/read-published.js';
 import { missingFromText } from '../../helpers/surfaces.js';
 import { useTools } from '../../helpers/use-tools.js';
+import { sec } from '../../services/series/series-of.js';
 
 const day = { from: '2026-07-01', to: '2026-07-01' };
 const tools = useTools(
@@ -199,5 +202,207 @@ describe('an area nobody knows', () => {
   it('is told by its EIC code as well', async () => {
     const { data } = await tools.call(getPrices, { areas: [eicOf('DE_LU')], ...day, limit: 0 });
     expect(data.areas).toMatchObject([{ code: 'DE_LU' }]);
+  });
+});
+
+describe('gaps_limit and gaps_total in buildSeriesEnvelope', () => {
+  const deArea = AREAS.find(({ code }) => code === 'DE_LU') as AreaRecord;
+  const baseStart = sec('2026-07-01T00:00Z');
+  const makeGaps = (count: number, startSec = baseStart): CoverageEntry['gaps'] =>
+    Array.from({ length: count }, (_, i) => ({
+      span: { from: startSec + i * 7200, to: startSec + i * 7200 + 3600 },
+      state: 'missing',
+    }));
+  const makeCoverage = (gapCounts: readonly number[]): AreaCoverage[] =>
+    gapCounts.map((count, i) => ({
+      area: deArea,
+      zone: 'UTC',
+      entry: {
+        area: `A${i}`,
+        dataset: 'prices',
+        outcome: count === 0 ? 'complete' : 'partial',
+        intervalMinutes: 60,
+        expected: Math.max(24, count * 2),
+        present: Math.max(24, count * 2) - count,
+        newest: baseStart + 86_400,
+        gaps: makeGaps(count),
+      },
+    }));
+  const build = (coverage: readonly AreaCoverage[], gapsLimit?: number | 'all') =>
+    buildSeriesEnvelope(createMockContext(), {
+      coverage,
+      defaulted: false,
+      ensured: [],
+      gapsLimit,
+      resolution: { areas: [{ input: null, record: deArea }], notes: [], unresolved: [] },
+      searched: [],
+      use: 'price',
+      window: { from: '2026-07-01', to: '2026-07-02' },
+    });
+
+  it('shares 100 gaps across entries with gaps (floor 3), leaving shorter lists and 0-gap entries uncut', async () => {
+    // 1 gapped entry (10 gaps) + 39 complete entries -> cap = floor(100/1) = 100 -> uncut.
+    const lone = await build(makeCoverage([10, ...Array(39).fill(0)]));
+    expect(lone.coverage[0]?.gaps).toHaveLength(10);
+    expect(lone.coverage[0]).not.toHaveProperty('gaps_total');
+    expect(gapsNotice(lone)).toBeUndefined();
+
+    // 1 gapped entry (105 gaps) + 39 complete entries -> cap = 100 -> cut to first 100 in order.
+    const over100 = await build(makeCoverage([105, ...Array(39).fill(0)]));
+    expect(over100.coverage[0]?.gaps).toHaveLength(100);
+    expect(over100.coverage[0]?.gaps[0]?.start).toBe('2026-07-01T00:00:00+00:00');
+    expect(over100.coverage[0]?.gaps[99]?.start).toBe('2026-07-09T06:00:00+00:00');
+    expect(over100.coverage[0]?.gaps_total).toBe(105);
+    expect(over100.coverage[1]).not.toHaveProperty('gaps_total');
+    expect(gapsNotice(over100)).toBe(
+      'Coverage lists 100 of 105 gaps. For all of them, pass gaps_limit 105.',
+    );
+
+    // 20 gapped entries -> cap = floor(100/20) = 5.
+    const twenty = await build(makeCoverage([8, 5, 2, ...Array(17).fill(6)]));
+    expect(twenty.coverage[0]?.gaps).toHaveLength(5);
+    expect(twenty.coverage[0]?.gaps_total).toBe(8);
+    expect(twenty.coverage[1]?.gaps).toHaveLength(5);
+    expect(twenty.coverage[1]).not.toHaveProperty('gaps_total');
+    expect(twenty.coverage[2]?.gaps).toHaveLength(2);
+    expect(twenty.coverage[2]).not.toHaveProperty('gaps_total');
+    expect(gapsNotice(twenty)).toBe(
+      'Coverage lists 97 of 117 gaps. For all of them, pass gaps_limit 8.',
+    );
+
+    // 30 gapped entries + 44 complete entries (total 185, max 51) -> cap = max(3, floor(100/30)) = 3.
+    const thirty = await build(
+      makeCoverage([
+        51,
+        ...Array(20).fill(5),
+        ...Array(5).fill(4),
+        ...Array(3).fill(3),
+        5,
+        ...Array(44).fill(0),
+      ]),
+    );
+    const listed30 = thirty.coverage.reduce((sum, e) => sum + e.gaps.length, 0);
+    expect(listed30).toBe(90);
+    expect(thirty.coverage[0]?.gaps).toHaveLength(3);
+    expect(thirty.coverage[0]?.gaps_total).toBe(51);
+    expect(thirty.coverage[26]).not.toHaveProperty('gaps_total');
+    expect(gapsNotice(thirty)).toBe(
+      'Coverage lists 90 of 185 gaps. For all of them, pass gaps_limit 51.',
+    );
+
+    // 58 gapped entries + 20 complete entries -> floor 3: max(3, floor(100/58)) = 3.
+    const fiftyEight = await build(
+      makeCoverage([72, 1, 2, ...Array(55).fill(4), ...Array(20).fill(0)]),
+    );
+    expect(fiftyEight.coverage[0]?.gaps).toHaveLength(3);
+    expect(fiftyEight.coverage[0]?.gaps_total).toBe(72);
+    expect(fiftyEight.coverage[1]?.gaps).toHaveLength(1);
+    expect(fiftyEight.coverage[1]).not.toHaveProperty('gaps_total');
+    expect(fiftyEight.coverage[2]?.gaps).toHaveLength(2);
+    expect(fiftyEight.coverage[2]).not.toHaveProperty('gaps_total');
+    expect(gapsNotice(fiftyEight)).toBe(
+      'Coverage lists 171 of 295 gaps. For all of them, pass gaps_limit 72.',
+    );
+  });
+
+  it('handles gaps_limit 0, 1, >= max, and uncut ("all")', async () => {
+    const cov = makeCoverage([0, 1, 5]);
+
+    const zero = await build(cov, 0);
+    expect(zero.coverage[0]).not.toHaveProperty('gaps_total');
+    expect(zero.coverage[0]?.gaps).toEqual([]);
+    expect(zero.coverage[1]).toMatchObject({ gaps: [], gaps_total: 1 });
+    expect(zero.coverage[2]).toMatchObject({ gaps: [], gaps_total: 5 });
+    expect(gapsNotice(zero)).toBe(
+      'Coverage lists 0 of 6 gaps. For all of them, pass gaps_limit 5.',
+    );
+
+    // Singular 1 gap total with gaps_limit 0.
+    const oneGapZero = await build(makeCoverage([1]), 0);
+    expect(oneGapZero.coverage[0]).toMatchObject({ gaps: [], gaps_total: 1 });
+    expect(gapsNotice(oneGapZero)).toBe(
+      'Coverage lists 0 of 1 gap. To list it, pass gaps_limit 1.',
+    );
+
+    // All 0-gap entries with gaps_limit 0 -> no gaps_total, no notice.
+    const cleanZero = await build(makeCoverage([0, 0]), 0);
+    expect(cleanZero.coverage.every((e) => !('gaps_total' in e))).toBe(true);
+    expect(gapsNotice(cleanZero)).toBeUndefined();
+
+    // gaps_limit 1 -> 1-gap entry stays uncut; 5-gap entry is cut to first gap.
+    const one = await build(cov, 1);
+    expect(one.coverage[0]).not.toHaveProperty('gaps_total');
+    expect(one.coverage[1]).not.toHaveProperty('gaps_total');
+    expect(one.coverage[1]?.gaps).toHaveLength(1);
+    expect(one.coverage[2]?.gaps).toHaveLength(1);
+    expect(one.coverage[2]?.gaps[0]?.start).toBe('2026-07-01T00:00:00+00:00');
+    expect(one.coverage[2]?.gaps_total).toBe(5);
+    expect(gapsNotice(one)).toBe('Coverage lists 2 of 6 gaps. For all of them, pass gaps_limit 5.');
+
+    // gaps_limit >= max -> uncut, no gaps_total, no notice.
+    const full = await build(cov, 5);
+    expect(full.coverage.every((e) => !('gaps_total' in e))).toBe(true);
+    expect(full.coverage[2]?.gaps).toHaveLength(5);
+    expect(gapsNotice(full)).toBeUndefined();
+
+    // gapsLimit: 'all' keeps even 120 gaps uncut.
+    const all = await build(makeCoverage([30, 30, 30, 30]), 'all');
+    expect(all.coverage.every((e) => e.gaps.length === 30 && !('gaps_total' in e))).toBe(true);
+    expect(gapsNotice(all)).toBeUndefined();
+  });
+
+  it('keeps outcome, counts, newest and may_explain invariant when gaps are cut (even past the matched gap)', async () => {
+    // Gap 0 is on 2026-07-01; gap 4 is on 2026-12-19, which matches the dated issue.
+    tools.setIssues([
+      {
+        category: 'Missing data',
+        id: '9485128',
+        reported: '2026-12-21',
+        text: 'Missing prices on 19.12.2026.',
+        title: '[19.12.2026] Missing Day-ahead Prices [12.1.D] for multiple bidding zones',
+        updated: '2026-12-21',
+        url: 'https://example.org/issues#9485128',
+      },
+    ]);
+    const cov: AreaCoverage[] = [
+      {
+        area: deArea,
+        zone: 'UTC',
+        entry: {
+          area: 'DE_LU',
+          dataset: 'prices',
+          outcome: 'partial',
+          intervalMinutes: 60,
+          expected: 100,
+          present: 95,
+          newest: sec('2026-12-20T00:00Z'),
+          gaps: [
+            ...makeGaps(4, sec('2026-07-01T00:00Z')),
+            {
+              span: { from: sec('2026-12-19T00:00Z'), to: sec('2026-12-19T01:00Z') },
+              state: 'missing',
+            },
+          ],
+        },
+      },
+    ];
+    const full = await build(cov, 'all');
+    const one = await build(cov, 1);
+    const zero = await build(cov, 0);
+
+    for (const variant of [full, one, zero]) {
+      expect(variant.outcome).toBe('partial');
+      expect(variant.coverage[0]).toMatchObject({
+        outcome: 'partial',
+        intervals_expected: 100,
+        intervals_present: 95,
+        newest: '2026-12-20T00:00:00+00:00',
+        may_explain: [expect.objectContaining({ id: '9485128' })],
+      });
+    }
+    expect(full.coverage[0]?.gaps).toHaveLength(5);
+    expect(one.coverage[0]).toMatchObject({ gaps_total: 5 });
+    expect(one.coverage[0]?.gaps).toHaveLength(1);
+    expect(zero.coverage[0]).toMatchObject({ gaps: [], gaps_total: 5 });
   });
 });

@@ -27,6 +27,21 @@ function load(
   return { area: eicOf(area), column: 'load', dataset, minutes, start, values };
 }
 
+const range = (
+  area: string,
+  horizon: 'month_ahead' | 'week_ahead' | 'year_ahead',
+  start: string,
+  minMw: number | null,
+  maxMw: number | null,
+): LoadRange => ({
+  area: eicOf(area),
+  horizon,
+  maxMw,
+  minMw,
+  resolution: horizon === 'week_ahead' ? 'P1D' : 'P7D',
+  start: sec(start),
+});
+
 describe('load beside its forecast', () => {
   // Load is published up to 04:00Z on 24 December, and the forecast to the end of that day in Central Europe.
   const START = '2026-12-23T04:00Z';
@@ -282,20 +297,6 @@ describe('load beside its forecast', () => {
 });
 
 describe('the ranges forecast for longer horizons', () => {
-  const range = (
-    area: string,
-    horizon: 'month_ahead' | 'week_ahead' | 'year_ahead',
-    start: string,
-    minMw: number | null,
-    maxMw: number | null,
-  ): LoadRange => ({
-    area: eicOf(area),
-    horizon,
-    maxMw,
-    minMw,
-    resolution: horizon === 'week_ahead' ? 'P1D' : 'P7D',
-    start: sec(start),
-  });
   const tools = useTools(
     {
       loadRanges: [
@@ -528,5 +529,215 @@ describe('limits', () => {
     expect(past.error?.hint).toContain('from 2025-01-01 to 2026-01-01, then from 2026-01-02');
     const second = await tools.call(getLoad, { ...year, from: '2026-01-02', to: '2026-01-02' });
     expect(second.error).toBeUndefined();
+  });
+});
+
+describe('published zeros (R8)', () => {
+  const tools = useTools(
+    {
+      series: [
+        // MK: 2026-11-24 is 800, 2026-11-25 is all 0, 2026-11-26 is 1000. Forecast is 900 throughout.
+        load('load', 'MK', '2026-11-23T23:00Z', [
+          ...times(24, 800),
+          ...times(24, 0),
+          ...times(24, 1000),
+        ]),
+        load('load_forecast', 'MK', '2026-11-23T23:00Z', times(72, 900)),
+        // EE: quarter-hour forecast has a single 0 at 15:15 local (+02:00 = 13:15Z).
+        load('load', 'EE', '2026-11-07T22:00Z', times(96, 850), 15),
+        load(
+          'load_forecast',
+          'EE',
+          '2026-11-07T22:00Z',
+          Array.from({ length: 96 }, (_, i) => (i === 61 ? 0 : 850)),
+          15,
+        ),
+        // SI: load has a single 0 on 2026-11-25T03:00+01:00 for multi-area grouping.
+        load('load', 'SI', '2026-11-23T23:00Z', [
+          ...times(24, 1500),
+          ...times(3, 1500),
+          0,
+          ...times(20, 1500),
+          ...times(24, 1500),
+        ]),
+        load('load_forecast', 'SI', '2026-11-23T23:00Z', times(72, 1500)),
+        // FR: normal non-zero control.
+        load('load', 'FR', '2026-11-23T23:00Z', times(72, 55000)),
+        load('load_forecast', 'FR', '2026-11-23T23:00Z', times(72, 55000)),
+      ],
+      loadRanges: [
+        // GE week_ahead: min=0 on 2026-07-07, normal on 08-09, max=0 on 2026-07-10.
+        range('GE', 'week_ahead', '2026-07-06T20:00Z', 0, 2494),
+        range('GE', 'week_ahead', '2026-07-07T20:00Z', 1181, 2494),
+        range('GE', 'week_ahead', '2026-07-08T20:00Z', 1181, 2494),
+        range('GE', 'week_ahead', '2026-07-09T20:00Z', 1181, 0),
+        // FR week_ahead: normal non-zero control.
+        range('FR', 'week_ahead', '2026-07-06T22:00Z', 40000, 55000),
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps published zero values, summary arithmetic, and outcome unchanged while staying silent on non-zero controls', async () => {
+    const mk = await tools.call(getLoad, {
+      areas: ['North Macedonia'],
+      from: '2026-11-24',
+      to: '2026-11-26',
+      resolution: 'day',
+    });
+    expect(mk.data.outcome).toBe('complete');
+    expect(mk.data.summary[0]).toMatchObject({
+      area: 'MK',
+      mean_mw: 600,
+      low: { value: 0, start: '2026-11-25T00:00:00+01:00' },
+      forecast: { mean_mw: 900, mean_error_mw: -300 },
+    });
+    expect(mk.data.rows[1]).toMatchObject({
+      start: '2026-11-25T00:00:00+01:00',
+      load_mw: 0,
+      energy_mwh: 0,
+      forecast_mw: 900,
+      error_mw: -900,
+    });
+    expect(missingFromText(mk)).toEqual([]);
+
+    const fr = await tools.call(getLoad, {
+      areas: ['France'],
+      from: '2026-11-24',
+      to: '2026-11-26',
+      resolution: 'day',
+    });
+    expect(fr.data.notes).toEqual([]);
+
+    const frLong = await tools.call(getLoad, {
+      areas: ['France'],
+      horizon: 'week_ahead',
+      from: '2026-07-07',
+      to: '2026-07-07',
+    });
+    expect(frLong.data.notes).toEqual([]);
+  });
+
+  it('warns on measured load zeros before aggregation and paging, and groups multi-area calls into one note per dataset', async () => {
+    const mk = await tools.call(getLoad, {
+      areas: ['North Macedonia'],
+      from: '2026-11-24',
+      to: '2026-11-26',
+      resolution: 'day',
+    });
+    const mkNote =
+      'Actual total load: published 0 for MK (2026-11-25T00:00:00+01:00 to 2026-11-25T23:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(mk.data.notes).toContain(mkNote);
+    expect(mk.text).toContain(mkNote);
+    expect(missingFromText(mk)).toEqual([]);
+
+    const mkZeroLimit = await tools.call(getLoad, {
+      areas: ['North Macedonia'],
+      from: '2026-11-24',
+      to: '2026-11-26',
+      limit: 0,
+    });
+    expect(mkZeroLimit.data.notes).toContain(mkNote);
+
+    const multi = await tools.call(getLoad, {
+      from: '2026-11-24',
+      to: '2026-11-26',
+      limit: 0,
+    });
+    const loadNotes = multi.data.notes.filter((note: string) =>
+      note.startsWith('Actual total load: published 0 for '),
+    );
+    expect(loadNotes).toHaveLength(1);
+    expect(loadNotes[0]).toContain('MK (2026-11-25T00:00:00+01:00 to 2026-11-25T23:00:00+01:00)');
+    expect(loadNotes[0]).toContain('SI (2026-11-25T03:00:00+01:00)');
+    expect(loadNotes[0]).not.toContain('FR');
+    expect(missingFromText(multi)).toEqual([]);
+  });
+
+  it('warns separately on day-ahead load forecast zeros with a single timestamp when first equals last', async () => {
+    const ee = await tools.call(getLoad, {
+      areas: ['Estonia'],
+      from: '2026-11-08',
+      to: '2026-11-08',
+      resolution: 'native',
+    });
+    const note =
+      'Day-ahead load forecast: published 0 for EE (2026-11-08T15:15:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(ee.data.notes).toContain(note);
+    expect(ee.text).toContain(note);
+    expect(ee.data.notes.join('\n')).not.toContain('Actual total load: published 0');
+    expect(missingFromText(ee)).toEqual([]);
+  });
+
+  it('warns on longer-horizon forecast ranges where min_mw or max_mw is 0', async () => {
+    const ge = await tools.call(getLoad, {
+      areas: ['Georgia'],
+      horizon: 'week_ahead',
+      from: '2026-07-07',
+      to: '2026-07-10',
+      limit: 0,
+    });
+    const note =
+      'Week-ahead, month-ahead and year-ahead load forecasts: published 0 for GE (2026-07-07T00:00:00+04:00 to 2026-07-10T00:00:00+04:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+    expect(ge.data.notes).toContain(note);
+    expect(ge.text).toContain(note);
+    expect(missingFromText(ge)).toEqual([]);
+  });
+});
+
+describe('gaps_limit wiring', () => {
+  const patchy = [5000, null, 5000, null, 5000, null, 5000, null, ...times(16, 5000)];
+  const rangeDays = [0, 2, 4, 6, 8].map(
+    (day): LoadRange => ({
+      area: eicOf('FR'),
+      horizon: 'week_ahead',
+      maxMw: 60000,
+      minMw: 40000,
+      resolution: 'P1D',
+      start: sec('2026-07-06T22:00Z') + day * 86_400,
+    }),
+  );
+  const gapTools = useTools(
+    {
+      series: [
+        load('load', 'FR', '2026-12-22T23:00Z', patchy),
+        load('load_forecast', 'FR', '2026-12-22T23:00Z', times(24, 5100)),
+      ],
+      loadRanges: rangeDays,
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it('cuts gaps and emits gapsNotice on both day_ahead and longer horizons', async () => {
+    const measured = await gapTools.call(getLoad, {
+      areas: ['France'],
+      from: '2026-12-23',
+      to: '2026-12-23',
+      limit: 5,
+      gaps_limit: 2,
+    });
+    expect(measured.data.coverage[0].gaps).toHaveLength(2);
+    expect(measured.data.coverage[0].gaps_total).toBe(4);
+    expect(measured.data.coverage[1]).not.toHaveProperty('gaps_total');
+    expect(measured.data.notice).toContain('For the next page pass offset 5');
+    expect(measured.data.notice).toContain(
+      'Coverage lists 2 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(measured)).toEqual([]);
+
+    const ranges = await gapTools.call(getLoad, {
+      areas: ['France'],
+      horizon: 'week_ahead',
+      from: '2026-07-07',
+      to: '2026-07-15',
+      limit: 0,
+      gaps_limit: 1,
+    });
+    expect(ranges.data.coverage[0].gaps).toHaveLength(1);
+    expect(ranges.data.coverage[0].gaps_total).toBe(4);
+    expect(ranges.data.notice).toBe(
+      'Coverage lists 1 of 4 gaps. For all of them, pass gaps_limit 4.',
+    );
+    expect(missingFromText(ranges)).toEqual([]);
   });
 });

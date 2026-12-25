@@ -9,6 +9,7 @@ import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
   type AreaCoverage,
   buildSeriesEnvelope,
+  gapsNotice,
   loadingNotice,
   notify,
   point,
@@ -23,6 +24,7 @@ import {
 import {
   AREAS_ALIASES,
   areasInput,
+  gapsLimitInput,
   offsetInput,
   resolutionInput,
   stageInput,
@@ -207,6 +209,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
     resolution: resolutionInput('native'),
     limit: LIMIT.schema,
     offset: offsetInput,
+    gaps_limit: gapsLimitInput,
     stage: stageInput,
   }),
   inputAliases: { ...AREAS_ALIASES, ...WINDOW_ALIASES },
@@ -264,6 +267,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
       ensured: [ensured],
+      gapsLimit: input.gaps_limit,
       coverage: coverageOnce(areas.flatMap(({ coverage }) => coverage)),
       notes: notesOn(areas),
     });
@@ -298,6 +302,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
       loadingNotice(envelope),
       lowered,
       pageNotice(page, input.offset, envelope.window),
+      gapsNotice(envelope),
       unstaged,
     );
     return {
