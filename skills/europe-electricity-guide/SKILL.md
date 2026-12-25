@@ -4,7 +4,7 @@ description: Answer questions about European power markets with the eurogrid_* t
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -34,7 +34,8 @@ A plant's name can fit several plants. The answer then lists them under `ambiguo
 
 ### Before calling something missing, zero or finished
 
-- **Read `coverage`, not the empty space.** `not_yet_published` is early, `missing_upstream` is a hole in the platform's data, and `not_reported` means the area doesn't publish it. None of them is zero. `may_explain` names a problem the platform has announced for that gap.
+- **Read `coverage`, not the empty space.** `not_yet_published` is early, `missing_upstream` is a hole in the platform's data, and `not_reported` means the area doesn't publish it. None of them is zero. `may_explain` names a problem the platform has announced for that gap. On multi-day calls, long gap lists are cut to share 100 gaps across gapped entries (at least 3 each) with the full count in `gaps_total`; pass `gaps_limit` from `notice` for every gap, or `gaps_limit: 0` when you only need counts.
+- **A published `0` can still mean missing data.** Some operators publish `0` instead of leaving a cell blank. `eurogrid_get_load`, `eurogrid_get_price_drivers`, `eurogrid_get_installed_capacity` (by fuel), `eurogrid_get_hydro_storage` and `eurogrid_get_generation` (actuals) keep published values and `outcome` as filed and add a note naming the dataset, affected area(s), and first/last affected interval, week or year whenever those zeros appear; check `notes` before trusting means, totals, lows, changes or forecast errors that include them. Single-fuel zeros, `by: "unit"`, `wind_solar_forecast`, prices, flows and unit output are routine and carry no zero-value note.
 - **"Now" has a delay.** In a call without dates, `newest` says where the data ends (with dates, only where it ends in the months read): one to three hours behind for load, generation and flows, within hours for plant output in areas such as France and Poland but up to five days in most, weeks or months for imbalance prices in some areas.
 - **Prices run ahead.** From early afternoon the default day of the price tools is tomorrow. For the price right now, pass `now` as both `from` and `to`.
 - **An empty outage search proves little.** Changes are filed from 100 MW as a rule, some areas file almost nothing, and operators abbreviate names. Search once by area and fuel without `asset` before saying a plant was available. Its output is the better test.
@@ -43,7 +44,7 @@ A plant's name can fit several plants. The answer then lists them under `ambiguo
 ### Before stating a number
 
 - **Negative or extreme prices come from `summary` or native rows.** An hourly mean can hide a negative quarter-hour.
-- **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap. `totals.by_day` shows which days were worst.
+- **Outage megawatts are for one moment or for none.** Over a window, `unavailable_mw` is each unit's worst point, and those needn't coincide. For capacity out at a certain time, pass that timestamp as both `from` and `to`. For a period, use `unavailable_mwh`. Take totals from `totals`: rows overlap. `totals.by_day` shows which days were worst. `totals.largest_units` defaults to 25 units (pass `units_limit` up to 5,000 for more; `eurogrid_get_price_drivers` lists up to 10 and includes a `eurogrid_search_outages` follow-up call with market-day offset timestamps when more units were out).
 - **A filter changes what totals mean.** With `type`, `asset`, `text` or `min_unavailable_mw`, a unit's whole loss counts even when another notice covers the same hours. Say "attributed by the operator to", not "lost because of".
 - **Shares are of the fuels an area reports,** which can leave out small rooftop solar and other output the operator doesn't see. Storage charging is `consumption`, never subtracted from output. For the renewable share now, give `renewable.latest`: at `newest` only some of an area's fuels may be in.
 - **Physical flow is not trade.** Power crosses borders that nobody traded over. Use the physical basis for what the cables carried, a scheduled basis for what the market did, and never add the two. On `scheduled_day_ahead` by border (not `counterpart: "total"`), `offered_export_mw` / `offered_import_mw` and `hours_*` come from non-blocking side data matched by exact EIC pair only: absent borders are named in `notes` (never summed across sub-zones or cables), and an offer of `0` appears as `0` on rows while staying out of `hours_*_compared`.
@@ -59,10 +60,10 @@ No dataset states why a price was what it was. eurogrid_get_price_drivers shows 
 **Why was a price high or low on a day?**
 1. eurogrid_get_price_drivers for the zone and day, with outages included. Compare `conditions` for the dearest or cheapest hours with `usual`.
 2. `neighbours` with many intervals at the same price share the market's condition. Move to the zone where the price separates.
-3. eurogrid_get_flows on the `scheduled_day_ahead` basis for that zone (not `counterpart: "total"`): were imports or exports hitting `offered_export_mw` / `offered_import_mw` (check `hours_export_at_offer` / `hours_import_at_offer`)? For country-level DE, NO, DK or SE pass a price zone; for Italian external borders ask for "Italy".
+3. eurogrid_get_flows on the `scheduled_day_ahead` basis for that zone (not `counterpart: "total"`): were imports or exports hitting `offered_export_mw` / `offered_import_mw` (check `hours_export_at_offer` / `hours_import_at_offer`)? For country-level DE, NO, DK or SE pass a price zone (as area or counterpart); for Italian external borders pass "Italy".
 4. eurogrid_search_outages for the zone, and with kind transmission for its borders, at the hour in question.
 
-**Did an outage matter?** Take start, end and lowest value from the notice, with segments: much of a long notice is often partial. Then read prices in the zones at both ends, or the plant's own output, for the same hours and for the days before and after.
+**Did an outage matter?** Take start, end and lowest value from the notice, with segments: much of a long notice is often partial. `include_segments` returns the steps overlapping the window (or, for one moment, the step in force and those after it), while `stage: true` with `include_segments: true` keeps all steps across the loaded UTC months; for `include_versions`, pair with a small `limit` because a notice can carry hundreds of versions. Then read prices in the zones at both ends, or the plant's own output, for the same hours and for the days before and after.
 
 **A plant's notices against its output.** Output below the available capacity is a choice of the operator or the market; output above it means that the notice was late or replaced, so look at its versions. `registered` lists the capacities in force: use the one of that time.
 

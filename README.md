@@ -19,6 +19,12 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://europe-electricity.caseyjhand.com/mcp](https://europe-electricity.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
@@ -55,7 +61,7 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 - `area` is one price zone, or a country with a single zone; a country with several fails as `several_zones`, which lists them
 - `date` is one market day, by default the newest with published prices, which is tomorrow from early afternoon Central European time
 - `conditions` gives forecast load, wind, solar, residual load and net position over the whole day, its negative intervals, and its four cheapest and dearest hours, each beside the `usual` level on like days of the 28 before
-- `neighbours` has the adjoining zones' prices. `include` adds `actuals` (measured load, wind and solar) and `outages` (plant capacity out that day)
+- `neighbours` has the adjoining zones' prices. `include` adds `actuals` (measured load, wind and solar) and `outages` (plant capacity out that day, listing up to 10 units and naming a `eurogrid_search_outages` follow-up call with market-day offset timestamps when more were out)
 - The answer shows what was different about the day; it names no cause
 
 ---
@@ -102,8 +108,8 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 - `kind` is `generation` (default), `transmission` (cross-border capacity) or `offshore_grid` (wind farm connections). Without dates, what is out now; up to 92 days
 - Filter by `areas`, `fuels`, `type` (`planned` or `forced`), `asset` (name or EIC code), `counterpart`, `min_unavailable_mw`, or `text` (words in the operator's reason or comment). One that doesn't fit the `kind` fails as `filter_not_supported`
 - For plants, `totals` adds up the capacity out by fuel and unit, and over a window the energy lost, also by day. Overlapping notices count once
-- `include_segments` adds each capacity step, `include_versions` earlier versions, and `include_inactive` cancelled and withdrawn notices
-- 25 rows per call by default, up to 1,000, or 100 with `include_versions`. `sort` is `largest` (default), `start`, `end` or `published`
+- `include_segments` adds capacity steps overlapping the window (or, for one moment, the step in force and those after it; staged tables keep full-month steps), `include_versions` earlier versions, and `include_inactive` cancelled and withdrawn notices
+- 25 rows per call by default, up to 1,000, or 100 with `include_versions`. `units_limit` sets how many units `totals.largest_units` lists (generation only; default 25, up to 5,000, `0` for none). `sort` is `largest` (default), `start`, `end` or `published`
 
 ---
 
@@ -185,7 +191,7 @@ ENTSO-E-specific:
 
 Agent-friendly output:
 
-- `outcome` and per-series `coverage` say why a value is absent: `not_yet_published`, `missing_upstream`, `not_reported` or `loading`. A gap is never returned as 0
+- `outcome` and per-series `coverage` say why a value is absent: `not_yet_published`, `missing_upstream`, `not_reported` or `loading`. A gap is never returned as 0, and `notes` warns when an area publishes 0 where zeros can stand for missing data. On multi-day series tools, `gaps_limit` controls how many gaps each coverage entry lists (default shares 100 across gapped entries, at least 3 each, with `gaps_total` when cut)
 - SQL over long windows: `stage: true` on the price, generation, load, flow, outage, imbalance and unit output tools puts every row, up to 2,000,000, in a table. It lasts 24 hours from its last use, and 7 days at most
 - `resolution` sets the row size of a series: `native`, `hour`, `day`, `week` or `month`. Rows of a day or longer also carry energy in MWh, or for prices the hours below zero
 - `from` and `to` take a date, a month, a timestamp, `today`, `yesterday`, `tomorrow` or `now`. Lists take arrays or comma-separated text, up to 100 entries
@@ -195,7 +201,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http europe-electricity-mcp-server https://europe-electricity.caseyjhand.com/mcp
+```
+
+Or run it locally. Add it to Claude Code:
 
 ```sh
 claude mcp add europe-electricity-mcp-server -e ENTSOE_EMAIL=your-entsoe-email -e ENTSOE_PASSWORD=your-entsoe-password -- npx -y @cyanheads/europe-electricity-mcp-server
@@ -237,7 +249,7 @@ The Claude Desktop bundle (`.mcpb`) leaves out SQL: no `stage` input and no data
 | `ENTSOE_PASSWORD` | **Required.** Password of that account. | — |
 | `EUROGRID_CACHE_DIR` | Absolute path of the directory for downloaded data; a leading `~/` is expanded. | [OS cache directory](#cache) |
 | `EUROGRID_CACHE_MAX_MB` | Cache size in MB above which data from before last month is deleted, longest unused first. At least `512`. | `2048` |
-| `EUROGRID_CLAMP_LIMITS` | `true` lowers a `limit` above a tool's cap to the cap and says so. `false` rejects the call. | `true` |
+| `EUROGRID_CLAMP_LIMITS` | `true` lowers a `limit` or `units_limit` above a tool's cap to the cap and says so. `false` rejects the call. | `true` |
 | `EUROGRID_DATAFRAME_DROP_ENABLED` | `true` adds `eurogrid_dataframe_drop`, which deletes a staged table before it expires. | `false` |
 | `CANVAS_PROVIDER_TYPE` | `none` turns off staging and the dataframe tools. Set it when you serve others over HTTP with `MCP_AUTH_MODE=none`, where all callers share one set of tables. | `duckdb` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |

@@ -1,6 +1,6 @@
 # europe-electricity-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 19:34:52
+Generated on: 2026-12-25 18:09:45
 
 ```text
 europe-electricity-mcp-server/
@@ -176,7 +176,8 @@ europe-electricity-mcp-server/
 │   │       ├── page.ts
 │   │       ├── render.ts
 │   │       ├── staging.ts
-│   │       └── windows.ts
+│   │       ├── windows.ts
+│   │       └── zero-notes.ts
 │   ├── services/
 │   │   ├── areas/
 │   │   │   ├── normalize.ts
@@ -328,7 +329,8 @@ europe-electricity-mcp-server/
 │   │       ├── render.test.ts
 │   │       ├── staging.test.ts
 │   │       ├── upstream-errors.test.ts
-│   │       └── windows.test.ts
+│   │       ├── windows.test.ts
+│   │       └── zero-notes.test.ts
 │   ├── services/
 │   │   ├── areas/
 │   │   │   ├── normalize.test.ts
