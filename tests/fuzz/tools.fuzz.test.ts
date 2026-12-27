@@ -91,10 +91,10 @@ const rarely = (field: z.ZodType) => z.union([NOTHING, NOTHING, NOTHING, field])
 const WORDS: Readonly<Record<string, z.ZodType>> = {
   area: z.enum(AREAS),
   areas: list(AREAS),
-  asset: rarely(z.enum(['Flamanville', 'cattenom', '17W', '*', 'x|y'])),
+  asset: rarely(z.enum(['Flamanville', 'cattenom', '17W', 'Flam*', 'x|y'])),
   counterpart: rarely(z.enum(['GB', 'Germany', 'France', 'Atlantis'])),
   date: z.enum(DATES).optional(),
-  filter: z.enum(['no', 'solar', '%', 'outage', 'München']).optional(),
+  filter: z.enum(['no', 'solar', 'solar%', 'outage', 'München']).optional(),
   from: z.enum(['2026-07-01', ...DATES]).optional(),
   from_week: z.enum(['2026-W27', '2026-W53', '2026-07-07', '2020-W53', 'W1']).optional(),
   fuels: rarely(list(FUELS)),
@@ -123,10 +123,11 @@ const WORDS: Readonly<Record<string, z.ZodType>> = {
     'SELECT',
   ]),
   table: z.enum([TABLE, 'df_AAAAA_AAAAA']),
-  text: rarely(z.enum(['restart', 'liées', '-------', '('])),
+  text: rarely(z.enum(['restart', 'liées', '-------maintenance', '(unit)'])),
   to: z.enum(['2026-07-08', '2026-07-07T13:00+02:00', ...DATES]).optional(),
   to_week: z.enum(['2026-W28', '2026-W52', '2026-07-20', 'W2']).optional(),
   type: rarely(z.enum(['planned', 'forced'])),
+  unit: rarely(z.enum(['Flamanville', 'FLAMANVILLE 1', '17W100P100P0002B', 'Atlantis 9', '<|(A'])),
   units: list(['Flamanville', 'FLAMANVILLE 1', '17W100P100P0002B', 'Atlantis 9']),
   years: z.array(z.number().int().min(2014).max(2028)).max(3).optional(),
 };
@@ -211,6 +212,6 @@ describe.each(toolDefinitions.map(({ name }) => name))('%s', (name) => {
   });
 });
 
-it('covers all 14 tools', () => {
-  expect(toolDefinitions).toHaveLength(14);
+it('covers all 15 tools', () => {
+  expect(toolDefinitions).toHaveLength(15);
 });

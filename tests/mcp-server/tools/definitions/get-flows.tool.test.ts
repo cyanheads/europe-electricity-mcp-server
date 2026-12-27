@@ -150,6 +150,51 @@ describe('France and Great Britain in July 2026, as published', () => {
   });
 });
 
+describe('borders published at different intervals', () => {
+  const start = '2026-12-10T00:00Z';
+  const tools = useTools(
+    {
+      series: [
+        ...border('FR', 'ES', start, [60], [0]),
+        ...border('FR', 'BE', start, times(4, 120), times(4, 0)).map((row) => ({
+          ...row,
+          minutes: 15,
+        })),
+      ],
+    },
+    { canvas: true, now: '2026-12-24T05:00Z' },
+  );
+
+  it('clips each border on its own grid and the total on the common grid', async () => {
+    const args = {
+      area: 'FR',
+      from: '2026-12-10T00:14Z',
+      to: '2026-12-10T00:31Z',
+      resolution: 'native',
+    };
+    const borders = await tools.call(getFlows, args);
+    expect(borders.data.rows).toMatchObject([
+      { counterpart: 'BE', duration_minutes: 1 },
+      { counterpart: 'ES', duration_minutes: 17 },
+      { counterpart: 'BE', duration_minutes: 15 },
+      { counterpart: 'BE', duration_minutes: 1 },
+    ]);
+    const total = await tools.call(getFlows, { ...args, counterpart: 'total', stage: true });
+    expect(total.data.rows).toMatchObject([
+      { duration_minutes: 1, net_mw: 180 },
+      { duration_minutes: 15, net_mw: 180 },
+      { duration_minutes: 1, net_mw: 180 },
+    ]);
+    expect(total.text).toContain('duration_minutes');
+    expect(missingFromText(total)).toEqual([]);
+    expect(total.data.net_position.net_mwh).toBe(51);
+    const result = await tools.call(dataframeQuery, {
+      sql: `select sum(net_mw * duration_minutes / 60) as mwh from ${total.data.staged.table}`,
+    });
+    expect(result.data.rows).toEqual([{ mwh: 51 }]);
+  });
+});
+
 describe('the borders of a country', () => {
   // France has reported up to 04:00Z. Belgium is two hours behind.
   const START = '2026-12-23T04:00Z';
@@ -333,6 +378,7 @@ describe('the borders of a country', () => {
     expect(data.rows).toEqual([
       {
         start_local: '2026-12-24T04:00:00+01:00',
+        duration_minutes: 60,
         counterpart: 'ES',
         net_mw: -900,
         export_mw: 0,
@@ -694,7 +740,7 @@ describe('offered day-ahead transfer capacity', () => {
         sched('DE_LU', 'NO2', START, [0, 0, 0, 0]),
         offer('NO2', 'DE_LU', START, [1312, 1312, 1312, 1312]),
         offer('DE_LU', 'NO2', START, [0, 0, 0, 0]),
-        // Country-level DE/NO/DK/SE with offers only on price zones (must NOT leak; emit zone hint).
+        // An offer without a matching schedule cannot be reached by a follow-up call.
         sched('DE', 'FR', START, [400, 400], 60),
         sched('FR', 'DE', START, [100, 100], 60),
         offer('DE_LU', 'FR', START, [1500, 1500], 60),
@@ -761,6 +807,7 @@ describe('offered day-ahead transfer capacity', () => {
       {
         counterpart: 'ES',
         start: '2026-12-01T01:00:00+01:00',
+        duration_minutes: 15,
         net_mw: 349.8,
         export_mw: 1800,
         import_mw: 1450.25,
@@ -770,6 +817,7 @@ describe('offered day-ahead transfer capacity', () => {
       {
         counterpart: 'ES',
         start: '2026-12-01T01:15:00+01:00',
+        duration_minutes: 15,
         net_mw: 350.3,
         export_mw: 1800.25,
         import_mw: 1450,
@@ -779,6 +827,7 @@ describe('offered day-ahead transfer capacity', () => {
       {
         counterpart: 'ES',
         start: '2026-12-01T01:30:00+01:00',
+        duration_minutes: 15,
         net_mw: 1200,
         export_mw: 1200,
         import_mw: 0,
@@ -788,6 +837,7 @@ describe('offered day-ahead transfer capacity', () => {
       {
         counterpart: 'ES',
         start: '2026-12-01T01:45:00+01:00',
+        duration_minutes: 15,
         net_mw: 500,
         export_mw: 500,
         import_mw: 0,
@@ -862,7 +912,7 @@ describe('offered day-ahead transfer capacity', () => {
     expect(data.rows[0]).toMatchObject({ offered_export_mw: 1312, offered_import_mw: 0 });
   });
 
-  it('matches exact EIC pairs only and adds level hints for DE, NO, DK, SE, IT-NORTH and IT-SOUTH', async () => {
+  it('matches exact EIC pairs only and skips offers without a corresponding schedule', async () => {
     // FR has ES (with offers) and DE, IT-NORTH (stand-in), UK (offer on GB_IFA only -> must not substitute, no level hint).
     const fr = await tools.call(getFlows, {
       area: 'FR',
@@ -874,7 +924,7 @@ describe('offered day-ahead transfer capacity', () => {
     const uk = fr.data.borders.find((b: { code: string }) => b.code === 'UK');
     expect(uk).not.toHaveProperty('hours_export_compared');
     expect(fr.data.notes).toContain(
-      'No offered day-ahead transfer capacity is published for DE, IT-NORTH, UK in this window. For DE, pass a price zone as counterpart. For IT-NORTH, pass "Italy" as counterpart.',
+      'No offered day-ahead transfer capacity is published for DE, IT-NORTH, UK in this window.',
     );
     expect(missingFromText(fr)).toEqual([]);
 
@@ -892,7 +942,7 @@ describe('offered day-ahead transfer capacity', () => {
         limit: 0,
       });
       expect(data.notes).toContain(
-        `No offered day-ahead transfer capacity is published for ${missingCode} in this window. Pass a price zone as area.`,
+        `No offered day-ahead transfer capacity is published for ${missingCode} in this window.`,
       );
     }
 
@@ -907,7 +957,7 @@ describe('offered day-ahead transfer capacity', () => {
       itNorth.data.borders.find((b: { code: string }) => b.code === 'IT-CNORTH'),
     ).toMatchObject({ hours_export_compared: 2, hours_export_at_offer: 0 });
     expect(itNorth.data.notes).toContain(
-      'No offered day-ahead transfer capacity is published for FR in this window. Ask for "Italy" as area.',
+      'No offered day-ahead transfer capacity is published for FR in this window.',
     );
 
     const itSouth = await tools.call(getFlows, {
@@ -918,7 +968,7 @@ describe('offered day-ahead transfer capacity', () => {
       limit: 0,
     });
     expect(itSouth.data.notes).toContain(
-      'No offered day-ahead transfer capacity is published for GR in this window. Ask for "Italy" as area.',
+      'No offered day-ahead transfer capacity is published for GR in this window.',
     );
   });
 
@@ -935,6 +985,7 @@ describe('offered day-ahead transfer capacity', () => {
     expect(daCols.data.tables[0].columns.map((c: { name: string }) => c.name)).toEqual([
       'start_utc',
       'start_local',
+      'duration_minutes',
       'counterpart',
       'net_mw',
       'export_mw',
@@ -964,6 +1015,7 @@ describe('offered day-ahead transfer capacity', () => {
     expect(totalCols.data.tables[0].columns.map((c: { name: string }) => c.name)).toEqual([
       'start_utc',
       'start_local',
+      'duration_minutes',
       'counterpart',
       'net_mw',
       'export_mw',
@@ -984,6 +1036,7 @@ describe('offered day-ahead transfer capacity', () => {
     expect(schedTotalCols.data.tables[0].columns.map((c: { name: string }) => c.name)).toEqual([
       'start_utc',
       'start_local',
+      'duration_minutes',
       'counterpart',
       'net_mw',
       'export_mw',
@@ -1197,6 +1250,8 @@ describe('offered-capacity counterpart and country-only level hints', () => {
         offer('FI', 'EE', START, [1000, 1000]),
         ...pair('FI', 'NO4', START),
         ...pair('FI', 'SE', START),
+        offer('SE1', 'FI', GAP, [10]),
+        offer('FI', 'SE3', START, [null]),
         // LT <-> SE / SE4
         ...pair('LT', 'SE', START),
         ...pair('LT', 'SE4', START),
@@ -1216,6 +1271,10 @@ describe('offered-capacity counterpart and country-only level hints', () => {
         offer('FR', 'IT', START, [3000, 3000]),
         ...pair('FR', 'IT-NORTH', START),
         ...pair('AT', 'IT-NORTH', START),
+        ...pair('AT', 'IT', START),
+        offer('IT', 'AT', START, [0, 0]),
+        ...pair('GR', 'IT', START),
+        offer('GR', 'IT', START, [200, 300]),
         ...pair('GR', 'IT-SOUTH', START),
         // Internal Italian border IT-NORTH <-> IT-CNORTH: offer at START, absent at GAP.
         ...pair('IT-NORTH', 'IT-CNORTH', START),
@@ -1249,6 +1308,7 @@ describe('offered-capacity counterpart and country-only level hints', () => {
 
   it('leaves non-hinted borders without level hints', async () => {
     for (const [area, counterpart, code] of [
+      ['FI', 'SE', 'SE'],
       ['FR', 'CH', 'CH'],
       ['NL', 'BE', 'BE'],
       ['NL', 'UK', 'UK'],
@@ -1267,7 +1327,7 @@ describe('offered-capacity counterpart and country-only level hints', () => {
     }
   });
 
-  it('advises passing a price zone as counterpart for single DE, NO, DK or SE borders on BZN areas', async () => {
+  it('names the specific counterpart with a usable offer', async () => {
     for (const [area, counterpart, code] of [
       ['PL', 'Sweden', 'SE'],
       ['NL', 'Norway', 'NO'],
@@ -1281,7 +1341,7 @@ describe('offered-capacity counterpart and country-only level hints', () => {
         ...window,
       });
       expect(answer.data.notes).toEqual([
-        `No offered day-ahead transfer capacity is published for ${code} in this window. For ${code}, pass a price zone as counterpart.`,
+        `No offered day-ahead transfer capacity is published for ${code} in this window. For ${code}, pass ${code === 'SE' ? 'SE4' : 'NO2'} as counterpart.`,
       ]);
       expect(missingFromText(answer)).toEqual([]);
     }
@@ -1289,9 +1349,9 @@ describe('offered-capacity counterpart and country-only level hints', () => {
 
   it('scopes omitted-counterpart price-zone hints to DE, NO, DK and SE only', async () => {
     for (const [area, missingList, hinted] of [
-      ['PL', 'CZ, DE, SE, SK, UA', 'DE, SE'],
-      ['NL', 'BE, DE, DK, NO, UK', 'DE, DK, NO'],
-      ['FI', 'NO4, SE', 'SE'],
+      ['PL', 'CZ, DE, SE, SK, UA', ' For SE, pass SE4 as counterpart.'],
+      ['NL', 'BE, DE, DK, NO, UK', ' For NO, pass NO2 as counterpart.'],
+      ['FI', 'NO4, SE', ''],
     ] as const) {
       const answer = await tools.call(getFlows, {
         area,
@@ -1299,7 +1359,7 @@ describe('offered-capacity counterpart and country-only level hints', () => {
         ...window,
       });
       expect(answer.data.notes).toContain(
-        `No offered day-ahead transfer capacity is published for ${missingList} in this window. For ${hinted}, pass a price zone as counterpart.`,
+        `No offered day-ahead transfer capacity is published for ${missingList} in this window.${hinted}`,
       );
       expect(missingFromText(answer)).toEqual([]);
     }
@@ -1347,7 +1407,7 @@ describe('offered-capacity counterpart and country-only level hints', () => {
     expect(missingFromText(fromCentral)).toEqual([]);
   });
 
-  it('emits only the area price-zone hint for country-only areas with missing DE, NO, DK or SE borders', async () => {
+  it('names the alternate area and any necessary counterpart together', async () => {
     for (const [area, counterpart, missingList] of [
       ['DE', 'NO', 'NO'],
       ['UK', 'NO', 'NO'],
@@ -1360,9 +1420,10 @@ describe('offered-capacity counterpart and country-only level hints', () => {
         basis: 'scheduled_day_ahead',
         ...window,
       });
-      const note = `No offered day-ahead transfer capacity is published for ${missingList} in this window. Pass a price zone as area.`;
-      expect(answer.data.notes).toContain(note);
-      expect(answer.data.notes.join(' ')).not.toContain('as counterpart');
+      const hint = area === 'UK' ? ' For NO, pass GB as area and NO2 as counterpart.' : '';
+      expect(answer.data.notes).toContain(
+        `No offered day-ahead transfer capacity is published for ${missingList} in this window.${hint}`,
+      );
       expect(missingFromText(answer)).toEqual([]);
     }
   });

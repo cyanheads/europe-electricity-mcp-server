@@ -74,7 +74,7 @@ describe('a topic', () => {
     ],
     [
       'datasets',
-      20,
+      21,
       {
         id: 'hydro_storage',
         number: '16.1.D',
@@ -84,7 +84,7 @@ describe('a topic', () => {
         tools: ['eurogrid_get_hydro_storage'],
       },
     ],
-    ['terms', 14, { term: 'net position' }],
+    ['terms', 21, { term: 'net position' }],
   ])('%s is listed whole, without a file or an account', async (topic, total, entry) => {
     const answer = await list({ topic });
     expect(answer.data).toMatchObject({ topic, total_rows: total });
@@ -127,6 +127,16 @@ describe('a topic', () => {
     expect(areas.get('DE_AT_LU')).not.toHaveProperty('valid_from');
   });
 
+  it('keeps returned area names and aliases local to the call', async () => {
+    const args = { topic: 'areas', filter: 'CTA|DK', limit: 1 };
+    const [area] = await entriesOf(args);
+    expect(area).toMatchObject({ code: 'DK_CTA', aliases: ['CTA|DK'] });
+    area.code = 'other';
+    area.aliases.length = 0;
+    expect((await entriesOf({ topic: 'areas', filter: 'DK' }))[0].code).toBe('DK');
+    expect((await entriesOf(args))[0]).toMatchObject({ code: 'DK_CTA', aliases: ['CTA|DK'] });
+  });
+
   it('known_issues says when it can’t be read, while the others still work', async () => {
     tools.setIssues(
       serviceUnavailable('The page of known issues is down.', { reason: 'issues_unavailable' }),
@@ -164,6 +174,9 @@ describe('a filter', () => {
     ['fuels', 'coal', 'name', ['lignite', 'coal_gas', 'hard_coal']],
     ['fuels', 'Wind Offshore', 'name', ['wind_offshore']],
     ['datasets', '12.1.D', 'id', ['prices']],
+    ['datasets', '17.1.B_C', 'id', ['contracted_reserves']],
+    ['terms', 'aFRR', 'term', ['aFRR']],
+    ['areas', 'Netherlands scheduling area', 'code', ['NL']],
     ['terms', 'NET POSITION', 'term', ['net position']],
   ])('on %s for "%s" finds the entries with all its words', async (topic, filter, key, found) => {
     const entries = await entriesOf({ topic, filter });
@@ -248,13 +261,13 @@ describe('a filter', () => {
     expect((await list({ topic: 'fuels', filter })).data.total_rows).toBe(21);
   });
 
-  it.each(['???', '–', '- -', '"'])(
-    'that has no letter or digit, %s, finds nothing',
+  it.each(['???', '–', '- -', '"', '%'])(
+    'that has no letter or digit, %s, is invalid',
     async (filter) => {
-      for (const topic of ['areas', 'fuels', 'terms']) {
-        const { data } = await list({ topic, filter });
-        expect(data).toMatchObject({ entries: [], total_rows: 0 });
-        expect(data.notice).toContain(`No entry of "${topic}" matches`);
+      for (const topic of ['datasets', 'areas', 'fuels', 'terms', 'known_issues']) {
+        const { error, text } = await list({ topic, filter });
+        expect(error?.reason).toBe('invalid_arguments');
+        expect(text).toContain('filter');
       }
     },
   );

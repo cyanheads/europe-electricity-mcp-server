@@ -129,10 +129,14 @@ describe('DE-LU on 7 July 2026, as published', () => {
     const call = { area: 'DE-LU', date: '2026-07-07' };
     const hours = await tools.call(getPriceDrivers, call);
     expect(hours.data.rows).toHaveLength(24);
+    expect(hours.text).not.toContain('duration_minutes');
+    expect(hours.data.rows[11]).not.toHaveProperty('duration_minutes');
     expect(hours.data.rows[11]).toMatchObject({ start: '2026-07-07T11:00:00+02:00', price: 4.92 });
     const native = await tools.call(getPriceDrivers, { ...call, resolution: 'native' });
     expect(native.data.rows).toHaveLength(96);
+    expect(native.text).toContain('duration_minutes');
     expect(native.data.rows[47]).toMatchObject({
+      duration_minutes: 15,
       start: '2026-07-07T11:45:00+02:00',
       price: -0.01,
     });
@@ -725,7 +729,18 @@ describe('a day on which something is missing', () => {
     expect(data.notes).toContain('The 28 days before have no data here to say what is usual.');
   });
 
-  it('has no price when the main auction is missing, and names the call for the second one (T8)', async () => {
+  it('has no price when the main auction is missing, and names the call for the second one (historical T8 fixture)', async () => {
+    tools.setIssues([
+      {
+        id: 'other',
+        title: 'Missing intraday prices 12.1.D',
+        category: 'Data',
+        text: '',
+        reported: '2026-12-19',
+        updated: '2026-12-19',
+        url: 'https://example.org/#other',
+      },
+    ]);
     const answer = await tools.call(getPriceDrivers, { area: 'DE-LU', date: '2026-12-19' });
     expect(answer.data.price).toBeNull();
     expect(answer.data.coverage[0]).toMatchObject({
@@ -734,6 +749,8 @@ describe('a day on which something is missing', () => {
       intervals_expected: 96,
       intervals_present: 0,
     });
+    expect(answer.data.coverage[0]).not.toHaveProperty('may_explain');
+    expect(answer.text).not.toContain('#other');
     expect(answer.data.neighbours).toMatchObject([{ code: 'AT', mean_price: 181.42 }]);
     expect(answer.data.notes).toContain(
       'DE_LU has prices from the second day-ahead auction for this day, which are other prices and aren\'t used here. Call eurogrid_get_prices with auction "second" to read them.',
@@ -1031,7 +1048,7 @@ describe('published zeros (R8)', () => {
   it('warns on market-day load_forecast zeros while ignoring excluded weekend and NaN-skipped days', async () => {
     const md = await tools.call(getPriceDrivers, { area: 'Moldova', date: '2026-12-08' });
     const note =
-      'Day-ahead load forecast: published 0 for MD (2026-12-08T00:00:00+02:00 to 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Day-ahead load forecast: published 0 for MD (2 intervals, first 2026-12-08T00:00:00+02:00, last 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(md.data.notes).toContain(note);
     expect(md.text).toContain(note);
     // Neither 2026-11-29 (Sunday) nor 2026-12-04 (NaN-skipped at 12:00) entered usual.
@@ -1046,7 +1063,7 @@ describe('published zeros (R8)', () => {
       date: '2026-12-09',
     });
     const forecastNote =
-      'Day-ahead load forecast: published 0 for MD (2026-12-08T00:00:00+02:00 to 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Day-ahead load forecast: published 0 for MD (2 intervals, first 2026-12-08T00:00:00+02:00, last 2026-12-08T01:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(forecastOnly.data.notes).toContain(forecastNote);
     expect(forecastOnly.data.notes.join('\n')).not.toContain('Actual total load: published 0');
     expect(forecastOnly.data.notes.join('\n')).not.toContain('2026-11-29');
@@ -1059,7 +1076,7 @@ describe('published zeros (R8)', () => {
       include: ['actuals'],
     });
     const loadNote =
-      'Actual total load: published 0 for MD (2026-12-09T03:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Actual total load: published 0 for MD (1 interval, 2026-12-09T03:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(withActuals.data.notes).toContain(forecastNote);
     expect(withActuals.data.notes).toContain(loadNote);
     expect(withActuals.text).toContain(loadNote);

@@ -10,12 +10,15 @@ import { join } from 'node:path';
 import type { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach } from 'vitest';
+import { INPUT_OPTIONS } from '@/mcp-server/tools/inputs.js';
 import { disposeServices, initServices, type ServiceSet } from '@/services/app-services.js';
 import { openCache } from '@/services/cache/cache-db.js';
 import type { EnsureResult } from '@/services/cache/loader.js';
 import { readFile, readUnits } from '@/services/cache/reader.js';
 import type { FileKey, KnownIssue } from '@/services/types.js';
 import { createUnitIndex } from '@/services/units/registry.js';
+import { loadText } from './load-text.js';
+import { type PublishedRow, publishedText } from './published-files.js';
 import { openCanvas } from './real-canvas.js';
 import { type Seed, seedCache } from './seed-cache.js';
 
@@ -53,6 +56,8 @@ export interface Tools {
   call(tool: Definition, args?: Record<string, unknown>): Promise<ToolAnswer>;
   /** Files asked of the loader by the calls of this test, in order, without repeats: `prices 2026-07`. */
   readonly loaded: readonly string[];
+  /** Load a file through the production parser, replacing any earlier copy. */
+  publish(file: FileKey, rows: readonly PublishedRow[]): Promise<void>;
   /** Sets what the loader says of a file for the rest of the test. */
   setFile(file: FileKey, state: FileState): void;
   /** Sets the platform's announcements for the rest of the test, or an error for a page that can't be read. */
@@ -79,7 +84,7 @@ export function useTools(seed: Seed, opts: { canvas?: boolean; now: string }): T
     // The canvas loads its native module on first use, which is no part of what a test waits for.
     if (opts.canvas) await import('@duckdb/node-api');
     dir = mkdtempSync(join(tmpdir(), 'eurogrid-tools-'));
-    path = join(dir, 'cache-v1.db');
+    path = join(dir, 'cache-v2.db');
     seedCache(path, seed);
     const db = openCache(path, { reader: true });
     const units = createUnitIndex(readUnits(db));
@@ -145,10 +150,15 @@ export function useTools(seed: Seed, opts: { canvas?: boolean; now: string }): T
 
   return {
     async call(tool, args = {}) {
-      return answerOf(await runToolContract(tool, args));
+      return answerOf(await runToolContract(tool, args, { input: INPUT_OPTIONS }));
     },
     get loaded() {
       return [...loaded];
+    },
+    async publish(file, rows) {
+      const reply = await loadText(dir, file, publishedText(file.dataset, rows), { db: path });
+      if (reply.kind === 'failed') throw new Error(reply.message);
+      if (reply.badRows) throw new Error(`Skipped ${reply.badRows} bad rows.`);
     },
     setFile: (file, state) => void states.set(nameOf(file), state),
     setIssues(next) {

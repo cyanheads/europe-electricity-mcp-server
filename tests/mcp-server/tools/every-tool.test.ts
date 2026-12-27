@@ -33,6 +33,7 @@ describe('stage on a server without a canvas', () => {
   const ANNA = { area: NL, fuel: 'gas', status: 'COMMISSIONED', unitCode: 'U-A', unitName: 'Anna' };
   const tools = useTools({ units: [ANNA] }, { now: NOW });
   const ARGS: Record<string, Record<string, unknown>> = {
+    eurogrid_get_contracted_reserves: { areas: ['NL'] },
     eurogrid_get_flows: { area: 'NL' },
     eurogrid_get_generation: { areas: ['NL'] },
     eurogrid_get_imbalance_prices: { areas: ['NL'] },
@@ -45,7 +46,7 @@ describe('stage on a server without a canvas', () => {
     ({ input }) => input instanceof z.ZodObject && 'stage' in input.shape,
   );
 
-  it('is an input of seven tools', () => {
+  it('is an input of eight tools', () => {
     expect(staging.map(({ name }) => name).sort()).toEqual(Object.keys(ARGS));
   });
 

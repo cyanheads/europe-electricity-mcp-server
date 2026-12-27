@@ -52,8 +52,40 @@ export const TERMS: readonly TermInfo[] = [
       "The difference between the energy a market party traded and what it really fed into or took from the grid: a surplus is too much energy, a deficit too little. The grid operator evens out the total and settles each party's difference at the imbalance price.",
   },
   {
+    term: 'contracted reserves',
+    definition:
+      'Capacity held available to the grid operator. The price pays for each MW held for one settlement period. A symmetric award covers both directions once. Average means pay-as-bid, Marginal means the marginal price.',
+  },
+  {
+    term: 'ISP',
+    definition:
+      'Imbalance settlement period. Several procurements can cover the same period, each with its own volume and price.',
+  },
+  {
+    term: 'scheduling area',
+    definition:
+      'The area (SCA) for which contracted reserves are published. A country can have several.',
+  },
+  {
+    term: 'FCR',
+    definition: 'Frequency containment reserve, the first response to a frequency deviation.',
+  },
+  {
+    term: 'aFRR',
+    definition: 'Automatic frequency restoration reserve.',
+  },
+  {
+    term: 'mFRR',
+    definition: 'Manual frequency restoration reserve.',
+  },
+  {
+    term: 'RR',
+    definition: 'Replacement reserve, used to restore or support frequency restoration reserves.',
+  },
+  {
     term: 'complete',
-    definition: 'Outcome: every interval asked for has a published value.',
+    definition:
+      'Outcome: every interval asked for has a published value. For contracted reserves, all requested files were read and matching rows have both MW and a price.',
   },
   {
     term: 'partial',

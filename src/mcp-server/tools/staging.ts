@@ -71,6 +71,7 @@ export async function stageWindow<R extends { start: string }>(
 
   // Those that shape the page, coverage or totals list say nothing about the table, which always holds the published intervals.
   const {
+    candidates_limit: _c,
     gaps_limit: _g,
     limit: _l,
     offset: _o,

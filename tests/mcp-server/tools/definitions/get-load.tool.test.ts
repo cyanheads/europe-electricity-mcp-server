@@ -42,6 +42,41 @@ const range = (
   start: sec(start),
 });
 
+describe('Danish country and control-area load', () => {
+  const from = '2026-12-10T00:00Z';
+  const tools = useTools(
+    {
+      series: ['10Y1001A1001A65H', '10Y1001A1001A796'].map((area) => ({
+        area,
+        column: 'load',
+        dataset: 'load',
+        minutes: 60,
+        start: from,
+        values: [0],
+      })),
+    },
+    { canvas: true, now: '2026-12-24T05:00Z' },
+  );
+
+  it('keeps both series distinct in zero notes and joins', async () => {
+    const answer = await tools.call(getLoad, {
+      areas: ['CTY|DK', 'CTA|DK'],
+      from,
+      to: '2026-12-10T01:00Z',
+      resolution: 'native',
+      stage: true,
+    });
+    expect(answer.data.rows).toMatchObject([{ area: 'DK' }, { area: 'DK_CTA' }]);
+    expect(answer.data.notes.join(' ')).toContain('DK_CTA');
+    expect(missingFromText(answer)).toEqual([]);
+    const { table } = answer.data.staged;
+    const joined = await tools.call(dataframeQuery, {
+      sql: `SELECT count(*) AS pairs FROM ${table} a JOIN ${table} b USING (area, start_utc)`,
+    });
+    expect(joined.data.rows).toEqual([{ pairs: '2' }]);
+  });
+});
+
 describe('load beside its forecast', () => {
   // Load is published up to 04:00Z on 24 December, and the forecast to the end of that day in Central Europe.
   const START = '2026-12-23T04:00Z';
@@ -132,7 +167,10 @@ describe('load beside its forecast', () => {
     expect(answer.data.rows).toMatchObject([{ load_mw: 100, forecast_mw: 101, error_mw: -1 }]);
     const native = await tools.call(getLoad, { areas: ['BE'], limit: 1, resolution: 'native' });
     expect(native.data.total_rows).toBe(96);
-    expect(native.data.rows).toMatchObject([{ load_mw: 90, forecast_mw: 101, error_mw: -11 }]);
+    expect(native.data.rows).toMatchObject([
+      { duration_minutes: 15, load_mw: 90, forecast_mw: 101, error_mw: -11 },
+    ]);
+    expect(native.text).toContain('duration_minutes');
   });
 
   it('has the forecast alone for the hours still to come', async () => {
@@ -275,6 +313,7 @@ describe('load beside its forecast', () => {
     expect(data.rows).toEqual([
       {
         start_local: '2026-12-23T05:15:00+01:00',
+        duration_minutes: 15,
         area: 'BE',
         load_mw: 110,
         forecast_mw: 101,
@@ -626,7 +665,7 @@ describe('published zeros (R8)', () => {
       resolution: 'day',
     });
     const mkNote =
-      'Actual total load: published 0 for MK (2026-11-25T00:00:00+01:00 to 2026-11-25T23:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Actual total load: published 0 for MK (24 intervals, first 2026-11-25T00:00:00+01:00, last 2026-11-25T23:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(mk.data.notes).toContain(mkNote);
     expect(mk.text).toContain(mkNote);
     expect(missingFromText(mk)).toEqual([]);
@@ -648,8 +687,10 @@ describe('published zeros (R8)', () => {
       note.startsWith('Actual total load: published 0 for '),
     );
     expect(loadNotes).toHaveLength(1);
-    expect(loadNotes[0]).toContain('MK (2026-11-25T00:00:00+01:00 to 2026-11-25T23:00:00+01:00)');
-    expect(loadNotes[0]).toContain('SI (2026-11-25T03:00:00+01:00)');
+    expect(loadNotes[0]).toContain(
+      'MK (24 intervals, first 2026-11-25T00:00:00+01:00, last 2026-11-25T23:00:00+01:00)',
+    );
+    expect(loadNotes[0]).toContain('SI (1 interval, 2026-11-25T03:00:00+01:00)');
     expect(loadNotes[0]).not.toContain('FR');
     expect(missingFromText(multi)).toEqual([]);
   });
@@ -662,7 +703,7 @@ describe('published zeros (R8)', () => {
       resolution: 'native',
     });
     const note =
-      'Day-ahead load forecast: published 0 for EE (2026-11-08T15:15:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Day-ahead load forecast: published 0 for EE (1 interval, 2026-11-08T15:15:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(ee.data.notes).toContain(note);
     expect(ee.text).toContain(note);
     expect(ee.data.notes.join('\n')).not.toContain('Actual total load: published 0');
@@ -678,7 +719,7 @@ describe('published zeros (R8)', () => {
       limit: 0,
     });
     const note =
-      'Week-ahead, month-ahead and year-ahead load forecasts: published 0 for GE (2026-07-07T00:00:00+04:00 to 2026-07-10T00:00:00+04:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Week-ahead, month-ahead and year-ahead load forecasts: published 0 for GE (2 intervals, first 2026-07-07T00:00:00+04:00, last 2026-07-10T00:00:00+04:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(ge.data.notes).toContain(note);
     expect(ge.text).toContain(note);
     expect(missingFromText(ge)).toEqual([]);

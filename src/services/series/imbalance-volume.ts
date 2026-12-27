@@ -5,6 +5,7 @@
  */
 
 import { AREAS } from '@/data/areas.generated.js';
+import { STATUS_VALUES } from '@/data/datasets.js';
 import { areaByEic } from '@/services/areas/resolve.js';
 import type { AreaRecord, StoredSeries, Timeline } from '@/services/types.js';
 
@@ -54,31 +55,88 @@ function sumOf([first = new Float64Array(), ...others]: readonly Float64Array[])
   return first.map((value, i) => others.reduce((sum, own) => sum + (own[i] as number), value));
 }
 
+/** Price and volume settlement, from the most final to the least. */
+export const STATUSES = ['final', 'not_stated', 'provisional'] as const;
+const RANKS = STATUS_VALUES.map((status) =>
+  STATUSES.indexOf(
+    status === 'Final' ? 'final' : status === 'Intermediate' ? 'provisional' : 'not_stated',
+  ),
+);
+
+/** A missing status says as little as a blank one. */
+export function statusRank(code: number): number {
+  return RANKS[code] ?? STATUSES.indexOf('not_stated');
+}
+
+/** One rank per native volume, after summing control areas. */
+export interface VolumeTimeline extends Timeline {
+  ranks: Float64Array;
+}
+
+/** Read status from the same resolution that supplied each value, even where a finer series has gaps. */
+export function rankedVolumes(
+  grid: Timeline,
+  volumes: readonly StoredSeries[],
+  statuses: readonly StoredSeries[],
+  count: number,
+): VolumeTimeline {
+  const layers = volumes
+    .toSorted((a, b) => a.minutes - b.minutes)
+    .map(({ days, minutes }) => ({
+      days,
+      minutes,
+      own: statuses.filter((series) => series.minutes === minutes),
+    }));
+  const ranks = grid.value.map((value, i) => {
+    if (Number.isNaN(value)) return Number.NaN;
+    const at = grid.start[i] as number;
+    const day = Math.floor(at / 86_400);
+    for (const { days, minutes, own } of layers) {
+      const slot = Math.floor((at - day * 86_400) / (minutes * 60));
+      if (Number.isNaN(days.get(day)?.[slot] ?? Number.NaN)) continue;
+      let rank = own.length === count ? 0 : STATUSES.indexOf('not_stated');
+      for (const status of own) {
+        rank = Math.max(rank, statusRank(status.days.get(day)?.[slot] ?? Number.NaN));
+      }
+      return rank;
+    }
+    throw new Error('A published volume has no source interval.');
+  });
+  return { ...grid, ranks };
+}
+
 /** The energy of each stretch of time, NaN where none is published. */
 export interface Energy {
   /** Intervals without a value. */
   absent: Uint16Array;
+  /** Native intervals contributing to any of the stretches, counted once each. */
+  counts: Record<(typeof STATUSES)[number], number>;
   /** 1 where the stretch is exactly one interval, whose published value `mwh` then is. */
   isWhole: Uint8Array;
   mwh: Float64Array;
+  /** Least final rank among the intervals contributing to each sum. */
+  ranks: Float64Array;
 }
 
 /** Adds up energy over stretches in order. An interval that a stretch covers in part counts with that part of its energy. */
 export function energyIn(
-  t: Timeline,
+  t: VolumeTimeline,
   { end, start }: { end: Float64Array; start: Float64Array },
 ): Energy {
   const mwh = new Float64Array(start.length).fill(Number.NaN);
   const absent = new Uint16Array(start.length);
   const isWhole = new Uint8Array(start.length);
+  const ranks = new Float64Array(start.length).fill(Number.NaN);
+  const counts = { final: 0, not_stated: 0, provisional: 0 };
   const endOf = (i: number) => (t.start[i] as number) + (t.minutes[i] as number) * 60;
   let first = 0;
+  let counted = -1;
   for (let at = 0; at < start.length; at++) {
     const from = start[at] as number;
     const to = end[at] as number;
     while (first < t.start.length && endOf(first) <= from) first++;
     let sum = 0;
-    let isPublished = false;
+    let leastFinal = -1;
     let missing = 0;
     for (let i = first; i < t.start.length && (t.start[i] as number) < to; i++) {
       const value = t.value[i] as number;
@@ -91,11 +149,19 @@ export function energyIn(
       const covered = Math.min(until, to) - Math.max(own, from);
       // Only a cut interval is divided, so that a whole one stays exactly as published.
       sum += covered === until - own ? value : (value * covered) / (until - own);
-      isPublished = true;
+      const rank = t.ranks[i] as number;
+      leastFinal = Math.max(leastFinal, rank);
+      if (i > counted) {
+        counts[STATUSES[rank] as keyof typeof counts]++;
+        counted = i;
+      }
       if (own === from && until === to) isWhole[at] = 1;
     }
     absent[at] = missing;
-    if (isPublished) mwh[at] = sum;
+    if (leastFinal >= 0) {
+      mwh[at] = sum;
+      ranks[at] = leastFinal;
+    }
   }
-  return { absent, isWhole, mwh };
+  return { absent, counts, isWhole, mwh, ranks };
 }

@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getPrices } from '@/mcp-server/tools/definitions/get-prices.tool.js';
+import { INPUT_OPTIONS } from '@/mcp-server/tools/inputs.js';
 import { disposeServices, initServices } from '@/services/app-services.js';
 import { createUnitIndex } from '@/services/units/registry.js';
 import { until, useFakeClock } from '../../helpers/clock.js';
@@ -63,7 +64,9 @@ afterEach(async () => {
 /** Asks for the published hour of that month. The clock stands still meanwhile, however long the disk takes. */
 async function askFor(month = '2026-07') {
   const hour = { from: `${month}-07T12:00Z`, to: `${month}-07T13:00Z` };
-  return answerOf(await runToolContract(getPrices, { areas: ['DE-LU'], ...hour }));
+  return answerOf(
+    await runToolContract(getPrices, { areas: ['DE-LU'], ...hour }, { input: INPUT_OPTIONS }),
+  );
 }
 const works = { outcome: 'complete', rows: [{ area: 'DE_LU', price: 50 }] };
 
@@ -143,7 +146,7 @@ it.each([
 );
 
 it('a refused login doesn’t hide a stored copy, which is marked as possibly out of date', async () => {
-  seedCache(join(dir(), 'cache-v1.db'), {
+  seedCache(join(dir(), 'cache-v2.db'), {
     files: [{ dataset: 'prices', period: '2026-07', sourceUpdated: Date.UTC(2026, 6, 9) / 1000 }],
     series: [
       {

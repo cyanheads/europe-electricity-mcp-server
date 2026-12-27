@@ -191,7 +191,7 @@ export const getHydroStorage = tool('eurogrid_get_hydro_storage', {
         ...((asked.from ?? window.from) < firstWeekOf(FIRST_YEAR)
           ? [`The published data begins in ${FIRST_YEAR}.`]
           : []),
-        ...zeroNote('hydro_storage', areas.map(hydroZeroSpan)),
+        ...zeroNote('hydro_storage', areas.flatMap(hydroZeroSpans)),
         ...(pending || !window.isOpen ? [] : overdueNotes(areas, now)),
       ],
     });
@@ -358,13 +358,12 @@ function weeksOf({ from, to }: { from: Week; to: Week }): Week[] {
   return Array.from({ length: to - from + 1 }, (_, i) => from + i);
 }
 
-/** First and last ISO week with published 0 among returned rows in `span` and the comparison weeks used by them. */
-function hydroZeroSpan({ record, span, stored }: AreaLevels): ZeroSpan | undefined {
-  let first = Number.POSITIVE_INFINITY;
-  let last = Number.NEGATIVE_INFINITY;
+/** A week used for both a change and a comparison counts only once, in the window if possible. */
+function hydroZeroSpans({ record, span, stored }: AreaLevels): ZeroSpan[] {
+  const current = new Set<Week>();
+  const comparisons = new Set<Week>();
   const note = (week: Week) => {
-    if (week < first) first = week;
-    if (week > last) last = week;
+    (week < span.from ? comparisons : current).add(week);
   };
   for (const week of weeksOf(span)) {
     if (!stored.has(week)) continue;
@@ -376,8 +375,19 @@ function hydroZeroSpan({ record, span, stored }: AreaLevels): ZeroSpan | undefin
       if (earlier !== undefined && stored.get(earlier) === 0) note(earlier);
     }
   }
-  if (!Number.isFinite(first)) return;
-  return { area: record.code, first: weekLabel(first), last: weekLabel(last) };
+  return [current, comparisons].flatMap((weeks) =>
+    weeks.size === 0
+      ? []
+      : [
+          {
+            area: record.code,
+            comparison: weeks === comparisons,
+            count: weeks.size,
+            first: weekLabel(Math.min(...weeks)),
+            last: weekLabel(Math.max(...weeks)),
+          },
+        ],
+  );
 }
 
 /** Says which areas have fallen behind, since their newest week stands beside newer ones of others. */

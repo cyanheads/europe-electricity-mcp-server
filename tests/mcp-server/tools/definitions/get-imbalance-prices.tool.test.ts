@@ -77,6 +77,7 @@ describe('Belgium from 21 to 23 December 2026, as published', () => {
         surplus: stats,
         deficit: stats,
         system_volume_mwh: 1921,
+        volume_status: { final: 0, provisional: 288, not_stated: 0 },
         status: { final: 0, provisional: 288, not_stated: 0 },
       },
     ]);
@@ -85,10 +86,12 @@ describe('Belgium from 21 to 23 December 2026, as published', () => {
     expect(data.rows[0]).toEqual({
       area: 'BE',
       start: '2026-12-21T00:00:00+01:00',
+      duration_minutes: 15,
       currency: 'EUR',
       surplus_price: 198.04,
       deficit_price: 198.04,
       system_volume_mwh: -112.7,
+      volume_status: 'provisional',
       status: 'provisional',
     });
     expect(data.payment).toBe(
@@ -165,11 +168,13 @@ describe('two prices, their parts and their status', () => {
     expect(first).toEqual({
       area: 'NL',
       start: '2026-12-23T00:00:00+01:00',
+      duration_minutes: 15,
       currency: 'EUR',
       surplus_price: -30,
       deficit_price: 90,
       components,
       system_volume_mwh: 12.5,
+      volume_status: 'not_stated',
       status: 'final',
     });
     expect(second).toMatchObject({ surplus_price: 40, system_volume_mwh: -8 });
@@ -215,6 +220,8 @@ describe('two prices, their parts and their status', () => {
     });
     // France files its volumes later, which is no zero.
     expect(data.summary[0]).not.toHaveProperty('system_volume_mwh');
+    expect(data.summary[0]).not.toHaveProperty('volume_status');
+    expect(data.rows[0]).not.toHaveProperty('volume_status');
     expect(data.coverage[1]).toMatchObject({
       dataset: 'imbalance_volumes',
       outcome: 'not_yet_published',
@@ -274,19 +281,40 @@ describe('two prices, their parts and their status', () => {
       {
         area: 'AT',
         start: '2026-12-23T11:45:00+01:00',
+        duration_minutes: 15,
         currency: 'EUR',
         surplus_price: 20,
         deficit_price: 20,
         system_volume_mwh: 2,
+        volume_status: 'not_stated',
         status: 'final',
       },
-      { area: 'BE', start: '2026-12-23T11:45:00+01:00', system_volume_mwh: -3 },
-      { area: 'AT', start: '2026-12-23T12:00:00+01:00', system_volume_mwh: 2 },
-      { area: 'BE', start: '2026-12-23T12:00:00+01:00', system_volume_mwh: -3 },
+      {
+        area: 'BE',
+        start: '2026-12-23T11:45:00+01:00',
+        duration_minutes: 15,
+        system_volume_mwh: -3,
+        volume_status: 'not_stated',
+      },
+      {
+        area: 'AT',
+        start: '2026-12-23T12:00:00+01:00',
+        duration_minutes: 15,
+        system_volume_mwh: 2,
+        volume_status: 'not_stated',
+      },
+      {
+        area: 'BE',
+        start: '2026-12-23T12:00:00+01:00',
+        duration_minutes: 15,
+        system_volume_mwh: -3,
+        volume_status: 'not_stated',
+      },
     ]);
     expect(answer.data.summary[1]).toEqual({
       area: 'BE',
       system_volume_mwh: -6,
+      volume_status: { final: 0, provisional: 0, not_stated: 2 },
       status: { final: 0, provisional: 0, not_stated: 0 },
     });
     expect(missingFromText(answer)).toEqual([]);
@@ -324,6 +352,7 @@ describe('two prices, their parts and their status', () => {
     expect(data.rows).toEqual([
       {
         start_local: '2026-12-23T00:00:00+01:00',
+        duration_minutes: 15,
         area: 'NL',
         currency: 'EUR',
         surplus_price: -30,
@@ -335,9 +364,99 @@ describe('two prices, their parts and their status', () => {
         components_deficit_incentive: 3,
         components_deficit_financial_neutrality: null,
         system_volume_mwh: 12.5,
+        volume_status: 'not_stated',
         status: 'final',
       },
     ]);
+  });
+});
+
+describe('volume settlement', () => {
+  const start = '2026-12-07T16:00Z';
+  const tools = useTools(
+    {
+      series: [
+        ...prices('FR', start, { surplus: times(8, 40) }),
+        { ...volumes('FR', start, [-60, 120]), minutes: 60 },
+        { ...volumes('FR', start, [PROVISIONAL, FINAL], 'status'), minutes: 60 },
+        ...prices('DE', start, { surplus: times(4, 10), status: times(4, FINAL) }),
+        ...['DE_50HzT', 'DE_Amprion', 'DE_TenneT_GER', 'DE_TransnetBW'].flatMap((area, i) => [
+          volumes(area, start, [1, i === 2 ? null : 2, 0, -1]),
+          volumes(
+            area,
+            start,
+            [FINAL, PROVISIONAL, i === 1 ? 0 : FINAL, i === 3 ? PROVISIONAL : FINAL],
+            'status',
+          ),
+        ]),
+        volumes('HU', start, [-8]),
+        volumes('HU', start, [PROVISIONAL], 'status'),
+      ],
+    },
+    { canvas: true, now: '2026-12-24T05:00Z' },
+  );
+
+  it('prorates hourly volumes across quarter-hour prices and a cut window', async () => {
+    const answer = await tools.call(getImbalancePrices, {
+      areas: ['FR'],
+      from: '2026-12-07T16:15Z',
+      to: '2026-12-07T17:15Z',
+      limit: 2,
+      offset: 2,
+    });
+    expect(answer.data.rows).toMatchObject([
+      { duration_minutes: 15, system_volume_mwh: -15, status: 'not_stated' },
+      { duration_minutes: 15, system_volume_mwh: 30, status: 'not_stated' },
+    ]);
+    expect(answer.data.summary).toMatchObject([{ system_volume_mwh: -15 }]);
+    expect(answer.data.summary[0].volume_status).toEqual({
+      final: 1,
+      provisional: 1,
+      not_stated: 0,
+    });
+    expect(answer.data.rows).toMatchObject([
+      { volume_status: 'provisional' },
+      { volume_status: 'final' },
+    ]);
+    expect(answer.text).toContain('volume_status');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('counts each complete German sum once and stages independent statuses even without prices', async () => {
+    const answer = await tools.call(getImbalancePrices, {
+      areas: ['DE', 'HU'],
+      from: start,
+      to: '2026-12-07T17:00Z',
+      resolution: 'hour',
+      stage: true,
+    });
+    expect(answer.data.rows).toMatchObject([
+      {
+        area: 'DE',
+        system_volume_mwh: 0,
+        status: 'final',
+        volume_status: 'provisional',
+        unreported_volume_intervals: 1,
+      },
+      { area: 'HU', system_volume_mwh: -8, volume_status: 'provisional' },
+    ]);
+    expect(answer.data.summary[0].volume_status).toEqual({
+      final: 1,
+      provisional: 1,
+      not_stated: 1,
+    });
+    const staged = await tools.call(dataframeQuery, {
+      sql: `select area, status, volume_status from ${answer.data.staged.table} order by area, start_utc`,
+    });
+    expect(staged.data.rows).toEqual([
+      { area: 'DE', status: 'final', volume_status: 'final' },
+      { area: 'DE', status: 'final', volume_status: null },
+      { area: 'DE', status: 'final', volume_status: 'not_stated' },
+      { area: 'DE', status: 'final', volume_status: 'provisional' },
+      { area: 'HU', status: null, volume_status: 'provisional' },
+    ]);
+    expect(missingFromText(staged)).toEqual([]);
+    expect(missingFromText(answer)).toEqual([]);
   });
 });
 

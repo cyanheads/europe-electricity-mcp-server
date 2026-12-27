@@ -89,10 +89,10 @@ describe('published prices', () => {
 
     const native = await tools.call(getPrices, { ...hour, resolution: 'native' });
     expect(native.data.rows).toEqual([
-      { ...base, start, price: 18.22 },
-      { ...base, start: '2026-07-07T11:15:00+02:00', price: 1.48 },
-      { ...base, start: '2026-07-07T11:30:00+02:00', price: 0 },
-      { ...base, start: '2026-07-07T11:45:00+02:00', price: -0.01 },
+      { ...base, start, duration_minutes: 15, price: 18.22 },
+      { ...base, start: '2026-07-07T11:15:00+02:00', duration_minutes: 15, price: 1.48 },
+      { ...base, start: '2026-07-07T11:30:00+02:00', duration_minutes: 15, price: 0 },
+      { ...base, start: '2026-07-07T11:45:00+02:00', duration_minutes: 15, price: -0.01 },
     ]);
   });
 
@@ -146,7 +146,7 @@ describe('published prices', () => {
     expect(answer.data.rows[0]).not.toHaveProperty('min');
   });
 
-  it('leave a missing main auction missing and name the second one beside it (T8)', async () => {
+  it('leave a missing main auction missing and name the second one beside it (historical T8 fixture)', async () => {
     const answer = await tools.call(getPrices, { areas: ['DE-LU', 'AT'], ...day('2026-12-19') });
     const { data, text } = answer;
     expect(data.outcome).toBe('partial');
@@ -396,6 +396,7 @@ describe('zones side by side', () => {
       {
         start_utc: expect.stringContaining('2026-12-23'),
         start_local: '2026-12-23T23:00:00+01:00',
+        duration_minutes: 60,
         area: 'DE_LU',
         auction: 'main',
         currency: 'EUR',
@@ -663,6 +664,63 @@ describe('the newest market day', () => {
       expect(data.outcome).toBe('missing_upstream');
       expect(data.notes).toContain('Nothing recent is published for ES. Ask for an earlier time.');
     });
+  });
+});
+
+describe('a change of price interval', () => {
+  const tools = useTools(
+    {
+      series: [
+        prices('DE_LU', '2025-09-30T21:00Z', [100]),
+        prices('DE_LU', '2025-09-30T22:00Z', [0, null, 40, 80], { minutes: 15 }),
+      ],
+    },
+    { canvas: true, now: '2026-12-24T05:00Z' },
+  );
+  const window = { areas: ['DE-LU'], from: '2025-09-30T21:30Z', to: '2025-09-30T22:50Z' };
+
+  it('clips each hour and excludes a missing quarter from the mean', async () => {
+    const { data } = await tools.call(getPrices, { ...window, resolution: 'hour' });
+    const base = { area: 'DE_LU', auction: 'main', currency: 'EUR' };
+    expect(data.rows).toEqual([
+      { ...base, start: '2025-09-30T23:30:00+02:00', price: 100 },
+      {
+        ...base,
+        start: '2025-10-01T00:00:00+02:00',
+        price: 28.57,
+        min: 0,
+        max: 80,
+        negative_intervals: 0,
+        unreported_intervals: 1,
+      },
+    ]);
+    expect(data.summary).toMatchObject([{ mean: 61.54, intervals: 4 }]);
+    expect(data.coverage).toMatchObject([{ intervals_present: 4, intervals_expected: 5 }]);
+  });
+
+  it('keeps the clipped minutes across a gap and stages all native rows without a preview', async () => {
+    const native = await tools.call(getPrices, { ...window, resolution: 'native' });
+    expect(native.data.rows).toMatchObject([
+      { duration_minutes: 30, price: 100 },
+      { duration_minutes: 15, price: 0 },
+      { duration_minutes: 15, price: 40 },
+      { duration_minutes: 5, price: 80 },
+    ]);
+    expect(native.text).toContain('duration_minutes');
+    expect(missingFromText(native)).toEqual([]);
+    const { data } = await tools.call(getPrices, {
+      ...window,
+      resolution: 'day',
+      stage: true,
+      limit: 0,
+    });
+    expect(data.rows).toEqual([]);
+    expect(data.staged.row_count).toBe(4);
+    const result = await tools.call(dataframeQuery, {
+      sql: `select round(weighted_avg(price, duration_minutes), 2) as weighted_price from ${data.staged.table}`,
+    });
+    expect(result.data.rows).toEqual([{ weighted_price: 61.54 }]);
+    expect(result.text).toContain('61.54');
   });
 });
 

@@ -31,6 +31,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -124,6 +125,7 @@ const rowSchema = z
   .object({
     area: z.string().describe('Area code.'),
     start: z.string().describe('Start of the row, in local time.'),
+    duration_minutes: nativeDuration,
     end: z
       .string()
       .optional()
@@ -231,7 +233,13 @@ export const getLoad = tool('eurogrid_get_load', {
       sources: input.stage ? await sourcesAt('native') : [],
       columns:
         input.horizon === 'day_ahead'
-          ? { area: 'VARCHAR', load_mw: 'DOUBLE', forecast_mw: 'DOUBLE', error_mw: 'DOUBLE' }
+          ? {
+              duration_minutes: 'INTEGER',
+              area: 'VARCHAR',
+              load_mw: 'DOUBLE',
+              forecast_mw: 'DOUBLE',
+              error_mw: 'DOUBLE',
+            }
           : { area: 'VARCHAR', end_local: 'VARCHAR', min_mw: 'DOUBLE', max_mw: 'DOUBLE' },
     });
     notify(
@@ -420,6 +428,7 @@ function loadRows(
       area: record.code,
       start: formatLocal(start[i] as number, zone),
       ...reported({
+        duration_minutes: to === 'native' ? grid.minutes[i] : undefined,
         load_mw: mean(loads, i),
         energy_mwh: roundPower(mwh?.[i] ?? Number.NaN),
         forecast_mw: mean(forecasts, i),

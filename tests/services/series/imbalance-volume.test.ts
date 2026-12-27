@@ -9,6 +9,7 @@ import {
   addUp,
   energyIn,
   filesVolumes,
+  rankedVolumes,
   volumeSourceOf,
 } from '@/services/series/imbalance-volume.js';
 import type { AreaRecord } from '@/services/types.js';
@@ -74,6 +75,26 @@ describe('addUp', () => {
   });
 });
 
+describe('rankedVolumes', () => {
+  it('ignores finer status rows when the energy came from the coarser series', () => {
+    const start = '2026-07-07T10:00Z';
+    const t = timelineOf(start, [15, 15, 30], [4, 1, 4]);
+    const ranked = rankedVolumes(
+      t,
+      [
+        seriesOf({ start, minutes: 60, values: [4] }),
+        seriesOf({ start, minutes: 15, values: [null, 1] }),
+      ],
+      [
+        seriesOf({ start, minutes: 60, values: [1] }),
+        seriesOf({ start, minutes: 15, values: [2, 0, 2] }),
+      ],
+      1,
+    );
+    expect(listed(ranked.ranks)).toEqual([0, 1, 0]);
+  });
+});
+
 describe('energyIn', () => {
   const rows = (...times: [string, string][]) => ({
     end: Float64Array.from(times, ([, to]) => sec(to)),
@@ -81,27 +102,40 @@ describe('energyIn', () => {
   });
 
   it('adds up the energy of whole intervals and counts blank ones', () => {
-    const t = timelineOf('2026-07-07T10:00Z', 15, [1, 2, null, 4, null, null, null, null]);
+    const t = {
+      ...timelineOf('2026-07-07T10:00Z', 15, [1, 2, null, 4, null, null, null, null]),
+      ranks: Float64Array.of(0, 1, 2, 0, 2, 2, 2, 2),
+    };
     const energy = energyIn(
       t,
       rows(['2026-07-07T10:00Z', '2026-07-07T11:00Z'], ['2026-07-07T11:00Z', '2026-07-07T12:00Z']),
     );
     expect(listed(energy.mwh)).toEqual([7, null]);
+    expect(listed(energy.ranks)).toEqual([1, null]);
+    expect(energy.counts).toEqual({ final: 2, not_stated: 1, provisional: 0 });
     expect([...energy.absent]).toEqual([1, 4]);
     expect([...energy.isWhole]).toEqual([0, 0]);
   });
 
   it('takes the part of an interval that a row covers', () => {
-    const t = timelineOf('2026-07-07T10:00Z', 60, [60, -30]);
+    const t = {
+      ...timelineOf('2026-07-07T10:00Z', 60, [60, -30]),
+      ranks: Float64Array.of(0, 2),
+    };
     const energy = energyIn(
       t,
       rows(['2026-07-07T10:15Z', '2026-07-07T10:30Z'], ['2026-07-07T10:30Z', '2026-07-07T11:20Z']),
     );
     expect(listed(energy.mwh)).toEqual([15, 20]);
+    expect(listed(energy.ranks)).toEqual([0, 2]);
+    expect(energy.counts).toEqual({ final: 1, not_stated: 0, provisional: 1 });
   });
 
   it('marks a row that is exactly one published interval', () => {
-    const t = timelineOf('2026-07-07T10:00Z', [15, 15, 60], [0.1, 0.2, 0.3]);
+    const t = {
+      ...timelineOf('2026-07-07T10:00Z', [15, 15, 60], [0.1, 0.2, 0.3]),
+      ranks: Float64Array.of(0, 0, 0),
+    };
     const energy = energyIn(
       t,
       rows(

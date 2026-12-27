@@ -23,6 +23,7 @@ const DATASET_OF_USE: Readonly<Partial<Record<AreaUse, DatasetId>>> = {
   price: 'prices',
   unit: 'units',
   imbalance: 'imbalance_prices',
+  reserve: 'contracted_reserves',
 };
 
 /** One way to write an area. */
@@ -115,9 +116,10 @@ export function resolveAreas(
         unresolved.push({ input, closest: closestTo(input) });
         continue;
       }
-      const chosen = choose(named, opts);
+      const chosen = choose(input, named, opts);
       for (const area of chosen) {
-        const readAs = readAsNote(named, area.record, chosen.length === 1);
+        const readAs =
+          opts.use === 'reserve' ? undefined : readAsNote(named, area.record, chosen.length === 1);
         if (readAs) notes.add(`"${input}" is read as ${readAs}`);
         add(input, area);
       }
@@ -181,7 +183,7 @@ export function areaNamed(input: string): AreaRecord | undefined {
 }
 
 function areaSpelled(input: string): AreaRecord | undefined {
-  const [, type, name = ''] = /^\s*(?:(BZN|CTA|CTY)\s*\|)?\s*(.*)$/isu.exec(input) ?? [];
+  const [, type, name = ''] = /^\s*(?:(BZN|CTA|CTY|SCA)\s*\|)?\s*(.*)$/isu.exec(input) ?? [];
   const spellings =
     SPELLINGS_BY_KEY.get(nameKey(name)) ??
     SPELLINGS_BY_KEY.get(nameKey(name.replace(/^the\s/i, ''))) ??
@@ -189,7 +191,7 @@ function areaSpelled(input: string): AreaRecord | undefined {
   const records = spellings
     .map(({ record }) => record)
     .filter(({ types }) => !type || types.some((own) => own === type.toUpperCase()));
-  // Only Denmark's country and control area share a name, `DK`, and it means the country unless a type is given.
+  // The country's DK wins over the DK_CTA alias unless the caller specifies CTA.
   const known = records.find(({ types }) => types.includes('CTY')) ?? records[0];
   return known ?? (!type || type.toUpperCase() === 'CTY' ? countryNamed(name) : undefined);
 }
@@ -209,10 +211,19 @@ function countryNamed(name: string): AreaRecord | undefined {
 }
 
 /** The areas that answer for a named one (R1), without those that are closed or silent while others aren't. */
-function choose(named: AreaRecord, opts: ResolveOptions): ResolvedArea[] {
+function choose(input: string, named: AreaRecord, opts: ResolveOptions): ResolvedArea[] {
   const candidates = readsZones(named, opts.use)
     ? (named.zones ?? []).flatMap((eic) => areaByEic(eic) ?? [])
     : [named, ...predecessors(named, opts.dataset)];
+  // Scheduling areas can be national, control areas or zones, even within one country's history.
+  const exact = /^\s*SCA\s*\|/i.test(input) || nameKey(input) === nameKey(named.eic);
+  if (opts.use === 'reserve' && named.types.includes('CTY') && !exact) {
+    candidates.push(
+      ...AREAS.filter(
+        (area) => area !== named && area.country === named.country && area.types.includes('SCA'),
+      ),
+    );
+  }
   const open = candidates.flatMap((record) => openPart(record, opts) ?? []);
   const reporting = open.filter(({ record }) => reports(record, opts));
   if (reporting.length > 0) return reporting;
@@ -246,6 +257,7 @@ function readsZones(area: AreaRecord, use: AreaUse): boolean {
       );
     case 'national':
     case 'flow':
+    case 'reserve':
       return false;
     default:
       return use satisfies never;
@@ -277,6 +289,7 @@ function isOfUse(record: AreaRecord, opts: ResolveOptions): boolean {
     case 'unit':
       return record.types.includes('BZN');
     case 'imbalance':
+    case 'reserve':
       return true;
     default:
       return opts.use satisfies never;

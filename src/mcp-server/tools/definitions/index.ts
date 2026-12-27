@@ -8,6 +8,7 @@ import { stagingWithCanvas } from '@/mcp-server/tools/dataframes.js';
 import { dataframeDescribe } from '@/mcp-server/tools/definitions/dataframe-describe.tool.js';
 import { dataframeDrop } from '@/mcp-server/tools/definitions/dataframe-drop.tool.js';
 import { dataframeQuery } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
+import { getContractedReserves } from '@/mcp-server/tools/definitions/get-contracted-reserves.tool.js';
 import { getFlows } from '@/mcp-server/tools/definitions/get-flows.tool.js';
 import { getGeneration } from '@/mcp-server/tools/definitions/get-generation.tool.js';
 import { getHydroStorage } from '@/mcp-server/tools/definitions/get-hydro-storage.tool.js';
@@ -28,6 +29,7 @@ const definitions: NonNullable<CreateAppOptions['tools']> = [
   getFlows,
   searchOutages,
   getImbalancePrices,
+  getContractedReserves,
   getInstalledCapacity,
   getUnitGeneration,
   getHydroStorage,

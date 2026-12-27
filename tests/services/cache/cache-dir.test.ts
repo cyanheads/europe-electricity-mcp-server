@@ -50,7 +50,7 @@ it('creates the directory with what is above it, and says where things go', () =
   expect(prepareCacheDir(cache)).toEqual({
     dir: cache,
     tmp: join(cache, 'tmp'),
-    db: join(cache, 'cache-v1.db'),
+    db: join(cache, 'cache-v2.db'),
   });
   expect(existsSync(join(cache, 'tmp'))).toBe(true);
 });
@@ -119,7 +119,7 @@ describe('what earlier runs left behind', () => {
   });
 
   it("stays when it is this version's cache, a newer one's, or someone else's file", () => {
-    const others = { 'cache-v1.db': 99 * WEEK, 'cache-v2.db': 99 * WEEK, 'notes-v0.db': 99 * WEEK };
+    const others = { 'cache-v2.db': 99 * WEEK, 'cache-v3.db': 99 * WEEK, 'notes-v0.db': 99 * WEEK };
     leave(dir(), others);
     prepareCacheDir(dir());
     expect(readdirSync(dir()).sort()).toEqual([...Object.keys(others), 'tmp'].sort());

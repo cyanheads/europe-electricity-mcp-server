@@ -170,6 +170,7 @@ describe('with a canvas', () => {
       input: {
         ...input,
         fuels: ['nuclear'],
+        candidates_limit: 5,
         gaps_limit: 5,
         include_segments: true,
         units_limit: 100,

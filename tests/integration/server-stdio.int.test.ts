@@ -90,7 +90,7 @@ describe('with an account', () => {
       [1, 2, 3].map((id) => ({ jsonrpc: '2.0', id, result: expect.any(Object) })),
     );
     // Nothing is left beside the cache.
-    expect(readdirSync(join(server.dir, 'cache')).sort()).toEqual(['cache-v1.db', 'tmp']);
+    expect(readdirSync(join(server.dir, 'cache')).sort()).toEqual(['cache-v2.db', 'tmp']);
     expect(readdirSync(join(server.dir, 'cwd'))).toEqual([]);
     holdsNoCredential(everythingWritten(server));
   });
@@ -146,6 +146,7 @@ describe('without an account', () => {
     ['eurogrid_get_flows', { area: 'France' }],
     ['eurogrid_search_outages', {}],
     ['eurogrid_get_imbalance_prices', {}],
+    ['eurogrid_get_contracted_reserves', {}],
     ['eurogrid_get_installed_capacity', {}],
     ['eurogrid_get_unit_generation', { units: ['Flamanville'] }],
     ['eurogrid_get_hydro_storage', {}],

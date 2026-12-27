@@ -16,6 +16,14 @@ const outcome = z.enum([
   'loading',
 ]);
 
+/** The row's own interval, even when its values came from different grids. */
+export const nativeDuration = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe('Minutes this row covers after clipping to the window. Only on native interval rows.');
+
 /** A value with the start of the interval that holds it. Build it with `point()`. */
 export function pointField(description: string) {
   return z
@@ -40,7 +48,7 @@ export const envelopeFields = {
           name: z.string().describe('English name.'),
           eic: z.string().describe('EIC code.'),
           area_type: z
-            .enum(['price_zone', 'country', 'control_area'])
+            .enum(['price_zone', 'country', 'control_area', 'scheduling_area'])
             .describe('What the area was read as.'),
           time_zone: z.string().describe('Clock of the dates and local times.'),
         })
@@ -212,17 +220,17 @@ export const fuelTotalSchema = z
     units_at_zero: z.number().int().describe('Those with no capacity left at their lowest point.'),
     unavailable_mw: z
       .number()
-      .describe('Capacity out, each unit at its lowest point, not always the same moment.'),
+      .describe('Sum of each unit’s greatest capacity loss, which can occur at different times.'),
     unavailable_mwh: z
       .number()
       .optional()
       .describe('Energy lost inside the window; absent for "now".'),
-    installed_mw: z.number().describe('Registered capacity of those units.'),
+    installed_mw: z.number().describe('Sum of known ratings for entries with a known loss.'),
     units_without_installed: z
       .number()
       .int()
       .describe(
-        'Units without a registered capacity, or whose notices give none: in units, but not in the MW or MWh.',
+        'Entries omitted from installed_mw because the rating or loss is unknown. Known unit losses still count when the plant rating is missing at the peak.',
       ),
   })
   .describe('One fuel.');
@@ -238,8 +246,13 @@ export const unitLossSchema = z
       .number()
       .int()
       .describe('Number of its notices. Those that overlap count separately.'),
-    installed_mw: z.number().optional().describe('Registered capacity.'),
-    unavailable_mw: z.number().optional().describe('Capacity out at the lowest point.'),
+    installed_mw: z
+      .number()
+      .optional()
+      .describe(
+        'Registered capacity at the first peak loss, or at the first step if loss is zero or unknown.',
+      ),
+    unavailable_mw: z.number().optional().describe('Greatest capacity loss in the window.'),
     unavailable_mwh: z.number().optional().describe('Energy lost inside the window.'),
     expected_end: z.string().describe('Latest end among its notices.'),
   })

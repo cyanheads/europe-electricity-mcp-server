@@ -10,7 +10,7 @@
 
 import type { AreaRecord, AreaType, DatasetId, Eic } from '@/services/types.js';
 
-/** One area. `parent`, `zones` and `neighbours` hold codes; where two areas share a code, the country is meant. */
+/** One area. `parent`, `zones` and `neighbours` hold unique output codes. */
 export interface CuratedArea {
   /** Names beyond `code` and `name`: ISO alpha-3, variants, the area's own languages, and what operators and traders say. */
   aliases: readonly string[];
@@ -20,6 +20,8 @@ export interface CuratedArea {
   eic: Eic;
   /** First local date of validity. */
   from?: string;
+  /** ENTSO-E map code where the platform uses the same one for two EICs. */
+  mapCode?: string;
   /** Clock of the market day; `Europe/Brussels` when absent. */
   marketZone?: string;
   name: string;
@@ -42,7 +44,7 @@ export interface CuratedArea {
   zones?: readonly string[];
 }
 
-/** Names two areas may share: Denmark's country and its control area both have the code `DK`, and use decides. */
+/** Denmark's country code is also an alias for its control area when qualified as `CTA|DK`. */
 export const SHARED_NAMES: readonly string[] = ['DK'];
 
 /** A border between two price zones that opened after December 2014, when the platform's data begins. */
@@ -160,6 +162,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'BG',
     timeZone: 'Europe/Sofia',
     aliases: ['BGR', 'България', 'Balgariya'],
+    reports: ['transmission_outages'],
   },
   {
     eic: '10Y1001A1001A51S',
@@ -290,6 +293,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     timeZone: 'Europe/Chisinau',
     marketZone: 'Europe/Chisinau',
     aliases: ['MDA', 'Republic of Moldova', 'Republica Moldova', 'Moldavia'],
+    reports: ['transmission_outages'],
   },
   {
     eic: '10YCS-CG-TSO---S',
@@ -298,6 +302,8 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'ME',
     timeZone: 'Europe/Podgorica',
     aliases: ['MNE', 'Crna Gora', 'Црна Гора'],
+    types: ['SCA'],
+    reports: ['transmission_outages', 'contracted_reserves'],
   },
   {
     eic: '10YMK-MEPSO----8',
@@ -353,6 +359,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'RO',
     timeZone: 'Europe/Bucharest',
     aliases: ['ROU'],
+    reports: ['transmission_outages'],
   },
   {
     eic: '10YCS-SERBIATSOV',
@@ -361,6 +368,8 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'RS',
     timeZone: 'Europe/Belgrade',
     aliases: ['SRB', 'Srbija', 'Србија'],
+    types: ['SCA'],
+    reports: ['transmission_outages', 'contracted_reserves'],
   },
   {
     eic: '10Y1001A1001A49F',
@@ -436,8 +445,10 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     parent: 'DE',
     from: '2018-10-01',
     // Imbalance prices are under this code in files as early as 2015_01, before it was a price zone.
-    published: { imbalance_prices: { to: '2022-06-22' } },
-    reports: ['imbalance_prices'],
+    // The 2016_07 file already lists reserve contracts here, before the price zone opened.
+    published: { imbalance_prices: { to: '2022-06-22' }, contracted_reserves: {} },
+    types: ['SCA'],
+    reports: ['imbalance_prices', 'contracted_reserves'],
   },
   {
     // Last price 2018-09-30, 2018_09_EnergyPrices. Prices and flows were seen in files of 2015 and 2018, schedules in
@@ -471,6 +482,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
       'load_forecast_long',
       'wind_solar_forecast',
       'generation',
+      'unit_generation',
       'flows',
       'schedules',
       'net_positions',
@@ -526,21 +538,25 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'DK',
     timeZone: 'Europe/Copenhagen',
     aliases: ['DNK', 'Danmark'],
+    reports: ['generation'],
     zones: ['DK1', 'DK2'],
   },
   {
     eic: '10Y1001A1001A796',
-    code: 'DK',
+    code: 'DK_CTA',
+    mapCode: 'DK',
     name: 'Denmark control area',
     country: 'DK',
     timeZone: 'Europe/Copenhagen',
-    aliases: [],
+    aliases: ['DK'],
+    reports: ['generation'],
     parent: 'DK',
     zones: ['DK1', 'DK2'],
   },
   {
     eic: '10YDK-1--------W',
     code: 'DK1',
+    reports: ['generation'],
     name: 'Western Denmark',
     country: 'DK',
     timeZone: 'Europe/Copenhagen',
@@ -563,6 +579,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
   {
     eic: '10YDK-2--------M',
     code: 'DK2',
+    reports: ['generation'],
     name: 'Eastern Denmark',
     country: 'DK',
     timeZone: 'Europe/Copenhagen',
@@ -669,6 +686,8 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'SE',
     timeZone: 'Europe/Stockholm',
     aliases: ['SWE', 'Sverige'],
+    types: ['SCA'],
+    reports: ['contracted_reserves'],
     zones: ['SE1', 'SE2', 'SE3', 'SE4'],
   },
   {
@@ -860,6 +879,7 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     country: 'IT',
     timeZone: 'Europe/Rome',
     aliases: ['Sicilia', 'IT-SICI', 'SICI'],
+    reports: ['transmission_outages'],
     parent: 'IT',
   },
   {
@@ -1075,7 +1095,9 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
       installed_capacity: { to: '2022-01-01' },
       imbalance_prices: { to: '2021-06-15' },
     },
+    types: ['SCA'],
     reports: [
+      'contracted_reserves',
       'prices',
       'load',
       'load_forecast',
@@ -1115,6 +1137,8 @@ export const CURATED_AREAS: readonly CuratedArea[] = [
     eic: '10Y1001A1001A016',
     code: 'NIE',
     name: 'Northern Ireland',
+    types: ['SCA'],
+    reports: ['contracted_reserves'],
     country: 'GB',
     timeZone: 'Europe/London',
     aliases: [

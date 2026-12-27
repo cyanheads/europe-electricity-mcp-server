@@ -63,6 +63,9 @@ describe('columns', () => {
   ];
   const ASSET = ['AssetCode', 'AssetName', 'AssetType'];
   const NEEDED: Readonly<Record<DatasetId, readonly string[]>> = {
+    contracted_reserves: publishedColumns('contracted_reserves').filter(
+      (name) => !/DisplayName|MapCode|AreaTypeCode/.test(name),
+    ),
     prices: [...SERIES, 'AreaCode', 'ContractType', 'Sequence', 'Price[Currency/MWh]', 'Currency'],
     load: [...SERIES, 'AreaCode', 'TotalLoad[MW]'],
     load_forecast: [...SERIES, 'AreaCode', 'TotalLoad[MW]'],

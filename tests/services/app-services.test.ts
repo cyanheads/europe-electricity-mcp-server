@@ -52,7 +52,7 @@ describe('the services', () => {
     expect(services.canvas).toBeUndefined();
     expect(existsSync(cache)).toBe(false);
     const db = services.db();
-    expect(readdirSync(cache)).toEqual(expect.arrayContaining(['cache-v1.db', 'tmp']));
+    expect(readdirSync(cache)).toEqual(expect.arrayContaining(['cache-v2.db', 'tmp']));
     expect(services.db()).toBe(db);
     expect(() => db.exec('delete from file')).toThrow(/readonly/);
     expect(platform().requests).toEqual([]);
@@ -78,7 +78,7 @@ describe('the services', () => {
   });
 
   const LOAD = { dataset: 'load', period: '2026-07' } as const;
-  const path = () => join(dir(), 'cache-v1.db');
+  const path = () => join(dir(), 'cache-v2.db');
 
   it('go on with a new cache when theirs is deleted', () => {
     seedCache(path(), { files: [LOAD] });
@@ -88,7 +88,7 @@ describe('the services', () => {
     for (const name of readdirSync(dir())) rmSync(join(dir(), name), { recursive: true });
     expect(readFile(services.db(), LOAD)).toBeUndefined();
     expect(before.isOpen).toBe(false);
-    expect(readdirSync(dir())).toEqual(expect.arrayContaining(['cache-v1.db', 'tmp']));
+    expect(readdirSync(dir())).toEqual(expect.arrayContaining(['cache-v2.db', 'tmp']));
     // What the loader stores there from now on can be read.
     seedCache(path(), { files: [LOAD] });
     expect(readFile(services.db(), LOAD)).toBeDefined();
@@ -115,7 +115,7 @@ describe('the services', () => {
 describe('the unit registry', () => {
   const REGISTRY = { dataset: 'units', period: 'all' } as const;
   const store = (sourceUpdated: number, unitMw: number) => {
-    const path = join(dir(), 'cache-v1.db');
+    const path = join(dir(), 'cache-v2.db');
     const db = openCache(path);
     deleteFile(db, 1);
     db.close();

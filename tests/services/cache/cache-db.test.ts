@@ -22,7 +22,8 @@ it('sets a new file up for readers beside a writer, and for giving space back', 
   expect(pragma(db, 'auto_vacuum')).toBe(2);
   expect(pragma(db, 'busy_timeout')).toBe(15_000);
   expect(pragma(db, 'journal_size_limit')).toBe(67_108_864);
-  expect(pragma(db, 'user_version')).toBe(1);
+  expect(pragma(db, 'user_version')).toBe(2);
+  expect(db.prepare('select count(*) n from reserve').get()?.n).toBe(0);
   db.close();
 });
 

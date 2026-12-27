@@ -7,11 +7,16 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { notFound, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { FUELS, resolveFuels } from '@/data/fuels.js';
+import { normalizeName } from '@/services/areas/normalize.js';
 import { resolveAreas } from '@/services/areas/resolve.js';
 import type { AreaResolution, AreaUse, DatasetId, Span } from '@/services/types.js';
 
-/** Most entries one list takes. */
-const MAX_LIST = 100;
+/** Only the field's own parser can decide whether a blank means no filter. */
+export const INPUT_OPTIONS = { blankAsUnset: false } as const;
+
+/** Names served in one call. Only unit generation can return a remainder. */
+export const MAX_LIST = 100;
+const MAX_UNITS = 1000;
 const TOO_MANY = `At most ${MAX_LIST} in one call. Split the list into several calls.`;
 /** Longest name or text that an argument takes. The longest published name has 191 characters. */
 const MAX_TEXT = 200;
@@ -35,11 +40,21 @@ function spelledBoolean(text: string): boolean | string {
 }
 
 /** Items of a list, blank ones dropped. One text is split at its commas; a JSON array in a text is left to the framework. */
-function sentList(value: unknown, read: (text: string) => unknown = (text) => text): unknown {
-  const items = sentValue(value, (text) => (text.startsWith('[') ? text : text.split(',')));
-  if (!Array.isArray(items)) return items;
-  const kept = items.map((item) => sentValue(item, read)).filter((item) => item !== undefined);
-  return kept.length > 0 ? kept : undefined;
+function sentList(example: string, read: (text: string) => unknown = (text) => text) {
+  return (value: unknown, ctx: z.RefinementCtx) => {
+    const items = sentValue(value, (text) => (text.startsWith('[') ? text : text.split(',')));
+    if (!Array.isArray(items)) return items;
+    const kept = new Set(items.map((item) => sentValue(item, read)));
+    kept.delete(undefined);
+    if (kept.size > 0) return [...kept];
+    if (typeof value === 'string') {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Give at least one item, for example "${example}".`,
+      });
+    }
+    return;
+  };
 }
 
 /** Reads a choice in any case, with or without spaces, hyphens and underscores. `spellings` are other words for an option. */
@@ -56,6 +71,15 @@ function optionOf(
 /** Optional text. */
 export function textInput(description: string) {
   return z.preprocess((value) => sentValue(value), text.optional()).describe(description);
+}
+
+/** Word searches must have a key after folding accents and punctuation. */
+export function wordInput(example: string, description: string) {
+  return textInput(description)
+    .refine((value) => value === undefined || normalizeName(value) !== '', {
+      message: `Include letters or digits, for example "${example}".`,
+    })
+    .describe(`${description} Include letters or digits.`);
 }
 
 /** Optional number. */
@@ -110,15 +134,15 @@ export function choicesInput<const T extends readonly [string, ...string[]]>(
   description: string,
 ) {
   return z
-    .preprocess((value) => sentList(value, optionOf(options)), z.array(z.enum(options)).default([]))
-    .describe(description);
+    .preprocess(sentList(options[0], optionOf(options)), z.array(z.enum(options)).default([]))
+    .describe(`${description} Give distinct items, not commas alone.`);
 }
 
 /** An optional list of names. An empty one counts as left out. */
-export function listInput(description: string) {
+export function listInput(description: string, example = 'gas') {
   return z
-    .preprocess((value) => sentList(value), z.array(text).max(MAX_LIST, TOO_MANY).optional())
-    .describe(description);
+    .preprocess(sentList(example), z.array(text).max(MAX_LIST, TOO_MANY).optional())
+    .describe(`${description} Up to ${MAX_LIST} distinct names. Commas alone are invalid.`);
 }
 
 /** A list of at least one name. */
@@ -127,18 +151,26 @@ export function requiredListInput(description: string) {
     error: ({ input }) => (input === undefined ? 'At least one name is needed.' : undefined),
   });
   return z
-    .preprocess((value) => sentList(value), names.min(1).max(MAX_LIST, TOO_MANY))
-    .describe(description);
+    .preprocess(
+      sentList('Flamanville'),
+      names
+        .min(1)
+        .max(MAX_UNITS, `At most ${MAX_UNITS} distinct names. Split the list into several calls.`),
+    )
+    .describe(
+      `${description} Up to ${MAX_UNITS} distinct names. The first ${MAX_LIST} are served, the rest returned in remaining_units.`,
+    );
 }
 
 /** An optional list of whole numbers. */
 export function integersInput(description: string) {
+  const parse = sentList('2026', spelledNumber);
   return z
     .preprocess(
-      (value) => sentList(typeof value === 'number' ? [value] : value, spelledNumber),
+      (value, ctx) => parse(typeof value === 'number' ? [value] : value, ctx),
       z.array(z.number().int()).max(MAX_LIST, TOO_MANY).optional(),
     )
-    .describe(description);
+    .describe(`${description} Up to ${MAX_LIST} distinct years. Commas alone are invalid.`);
 }
 
 const AREAS_TEXT =
@@ -146,7 +178,7 @@ const AREAS_TEXT =
 
 /** `areas`. `omission` states what leaving it out means: "Omit for every price zone." */
 export function areasInput(omission: string) {
-  return listInput(`${AREAS_TEXT} ${omission}`);
+  return listInput(`${AREAS_TEXT} ${omission}`, 'France');
 }
 
 /** `area`, for a tool that reads one. A list of one name is that name. */

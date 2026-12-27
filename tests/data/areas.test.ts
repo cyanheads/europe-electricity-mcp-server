@@ -63,6 +63,18 @@ describe('the generated table', () => {
 });
 
 describe('area codes and names', () => {
+  it('uses a unique join key even when the platform shares a map code', () => {
+    expect(new Set(AREAS.map(({ code }) => code)).size).toBe(AREAS.length);
+    const national = resolveAreas(['CTY|DK', 'CTA|DK', 'DK_CTA'], { use: 'national' });
+    expect(national.unresolved).toEqual([]);
+    expect(national.areas.map(({ record }) => [record.code, record.eic])).toEqual([
+      ['DK', '10Y1001A1001A65H'],
+      ['DK_CTA', DANISH_CONTROL_AREA],
+    ]);
+    const prices = resolveAreas(['DK_CTA'], { use: 'price' });
+    expect(prices.areas.map(({ record }) => record.code)).toEqual(['DK1', 'DK2']);
+  });
+
   it('has valid EIC codes, each once', () => {
     expect(AREAS.filter(({ eic }) => eic.length !== 16 || eic[15] !== checkCharacter(eic))).toEqual(
       [],

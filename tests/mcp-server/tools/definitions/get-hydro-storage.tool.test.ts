@@ -505,7 +505,7 @@ describe('published zeros (R8)', () => {
       limit: 0,
     });
     const spanNote =
-      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W03). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2 weeks, first 2026-W01, last 2026-W03), GE (1 comparison week, 2025-W02). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(span.data.notes).toContain(spanNote);
     expect(span.text).toContain(spanNote);
     expect(missingFromText(span)).toEqual([]);
@@ -517,7 +517,7 @@ describe('published zeros (R8)', () => {
       to_week: '2026-W02',
     });
     const compNote =
-      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2 comparison weeks, first 2025-W02, last 2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(compOnly.data.notes).toContain(compNote);
     expect(missingFromText(compOnly)).toEqual([]);
 
@@ -527,7 +527,7 @@ describe('published zeros (R8)', () => {
       to_week: '2026-W01',
     });
     expect(single.data.notes).toContain(
-      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (1 week, 2026-W01). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
     );
 
     // Multi-area grouping (GE and SI both affected; NO clean).
@@ -537,7 +537,7 @@ describe('published zeros (R8)', () => {
       to_week: '2026-W03',
     });
     const multiNote =
-      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2025-W02 to 2026-W03), SI (2026-W02). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2 weeks, first 2026-W01, last 2026-W03), GE (1 comparison week, 2025-W02), SI (1 week, 2026-W02). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(multi.data.notes).toContain(multiNote);
     expect(multi.text).toContain(multiNote);
     expect(missingFromText(multi)).toEqual([]);

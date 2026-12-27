@@ -27,6 +27,7 @@ export type DatasetId =
   | 'offshore_grid_outages'
   | 'imbalance_prices'
   | 'imbalance_volumes'
+  | 'contracted_reserves'
   | 'hydro_storage';
 
 /** One upstream file: `period` is `2026-07` for a month, `2026` for a year, `all` for a single-file dataset. */
@@ -80,13 +81,13 @@ export interface KnownIssue {
   url: string;
 }
 
-/** Area types as published: price zone (`BZN`), control area (`CTA`), country (`CTY`). */
-export type AreaType = 'BZN' | 'CTA' | 'CTY';
+/** Price zone, control area, country or scheduling area. */
+export type AreaType = 'BZN' | 'CTA' | 'CTY' | 'SCA';
 
 /** One area of the bundled table. */
 export interface AreaRecord {
   aliases: readonly string[];
-  /** Zone code, such as `DE_LU` or `NO2`. Two areas can share one, so key on `eic`. */
+  /** Unique area code, such as `DE_LU` or `NO2`. Published records use `eic`. */
   code: string;
   /** ISO 3166-1 alpha-2. */
   country: string;
@@ -118,7 +119,7 @@ export interface AreaRecord {
 }
 
 /** What a country name stands for depends on what the tool reads (R1). */
-export type AreaUse = 'price' | 'national' | 'flow' | 'outage' | 'unit' | 'imbalance';
+export type AreaUse = 'price' | 'national' | 'flow' | 'outage' | 'unit' | 'imbalance' | 'reserve';
 
 /** What the caller's area names became. */
 export interface AreaResolution {
@@ -222,13 +223,13 @@ export interface NoticeVersion {
 export interface FuelTotal {
   fuel: string;
   installed_mw: number;
-  /** Each unit at its lowest point, not always the same moment. */
+  /** Sum of each unit's greatest loss, which can occur at different times. */
   unavailable_mw: number;
   /** Energy inside the window; absent for "now". */
   unavailable_mwh?: number;
   units: number;
   units_at_zero: number;
-  /** Units without a registered capacity: counted here and in `units`, absent from the MW and MWh. */
+  /** Units omitted from installed_mw because their rating or loss is unknown. */
   units_without_installed: number;
 }
 

@@ -91,7 +91,7 @@ it('a thread stores one file after another and says what became of each', async 
     expect.objectContaining({ kind: 'failed', cause: 'bad_download' }),
     loaded,
   ]);
-  const db = openCache(join(dir(), 'cache-v1.db'), { reader: true });
+  const db = openCache(join(dir(), 'cache-v2.db'), { reader: true });
   expect(readFile(db, JUNE)).toMatchObject({ sourceUpdated: 6 });
   expect(readFile(db, JULY)).toMatchObject({ sourceUpdated: 7 });
   db.close();
@@ -107,7 +107,7 @@ it('two processes that load one file into a new cache leave one whole copy, and 
   });
 
   // Opened while they create it.
-  const db = openCache(join(dir(), 'cache-v1.db'), { reader: true });
+  const db = openCache(join(dir(), 'cache-v2.db'), { reader: true });
   const span = { from: utc('2026-07-01'), to: utc('2026-08-01') };
   const seen = new Set<string>();
   while (running) {
@@ -154,7 +154,7 @@ it('the services as startup builds them bring a published file from the platform
   });
   expect(readdirSync(join(dir(), 'tmp'))).toEqual([]);
 
-  const db = openCache(join(dir(), 'cache-v1.db'), { reader: true });
+  const db = openCache(join(dir(), 'cache-v2.db'), { reader: true });
   const series = readSeries(db, {
     dataset: 'prices',
     columns: ['price'],

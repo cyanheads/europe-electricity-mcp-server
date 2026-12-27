@@ -27,22 +27,23 @@ describe('DATASETS', () => {
     ['offshore_grid_outages', 'UnavailabilityOfOffshoreGrid_10.1.C'],
     ['imbalance_prices', 'ImbalancePrices_17.1.G'],
     ['imbalance_volumes', 'TotalImbalanceVolumes_17.1.H'],
+    ['contracted_reserves', 'AmountAndPricesPaidOfBalancingReservesUnderContract_17.1.B_C'],
     ['hydro_storage', 'AggregatedFillingRateOfWaterReservoirsAndHydroStoragePlants_16.1.D'],
   ] as const)('reads %s from the files named %s', (id, name) => {
     const { folderTitle, number } = DATASETS[id];
     expect([folderTitle, number].filter(Boolean).join('_')).toBe(name);
   });
 
-  it('has 20 datasets, each under its own id, with a title of its own and words for its delay', () => {
+  it('has 21 datasets, each under its own id, with a title of its own and words for its delay', () => {
     const all = Object.entries(DATASETS);
-    expect(all).toHaveLength(20);
+    expect(all).toHaveLength(21);
     for (const [id, dataset] of all) {
       expect(dataset.id).toBe(id);
       expect(dataset.due).toMatch(/\.$/);
       expect(dataset.tools.length).toBeGreaterThan(0);
       expect(dataset.tools.every((tool) => tool.startsWith('eurogrid_'))).toBe(true);
     }
-    expect(new Set(all.map(([, { title }]) => title)).size).toBe(20);
+    expect(new Set(all.map(([, { title }]) => title)).size).toBe(21);
   });
 
   it('writes the first period the way the files of that span are named', () => {

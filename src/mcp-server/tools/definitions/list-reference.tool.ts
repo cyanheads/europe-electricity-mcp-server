@@ -12,7 +12,7 @@ import { FUELS } from '@/data/fuels.js';
 import { TERMS } from '@/data/terms.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import { AREA_TYPES, notify } from '@/mcp-server/tools/envelope.js';
-import { offsetInput, requiredChoiceInput, textInput } from '@/mcp-server/tools/inputs.js';
+import { offsetInput, requiredChoiceInput, wordInput } from '@/mcp-server/tools/inputs.js';
 import { noticeFields, noticeTrailer } from '@/mcp-server/tools/output-schemas.js';
 import { pageNotice, pageOf } from '@/mcp-server/tools/page.js';
 import { formatAnswer } from '@/mcp-server/tools/render.js';
@@ -32,9 +32,11 @@ const entrySchema = z
     eic: z
       .string()
       .optional()
-      .describe('Areas: EIC code. Tells areas apart that share a code, as DK does.'),
+      .describe(
+        'Areas: the EIC used by ENTSO-E. DK identifies Denmark and DK_CTA its control area.',
+      ),
     types: z
-      .array(z.enum(['price_zone', 'control_area', 'country']))
+      .array(z.enum(['price_zone', 'control_area', 'country', 'scheduling_area']))
       .optional()
       .describe('Areas: what the area is.'),
     country: z.string().optional().describe('Areas: ISO 3166-1 alpha-2 code.'),
@@ -96,7 +98,8 @@ export const listReference = tool('eurogrid_list_reference', {
       TOPICS,
       'What to list. known_issues is read live; the rest is built in.',
     ),
-    filter: textInput(
+    filter: wordInput(
+      'Norway',
       'Words that must all appear in an entry, ignoring case and accents; the start of a word is enough. Areas are found by name, code, country, type and the datasets they report: "norway", "control area", "hydro_storage".',
     ),
     limit: LIMIT.schema,
@@ -149,23 +152,26 @@ export const listReference = tool('eurogrid_list_reference', {
         ? nothingFound(topic, filter)
         : pageNotice({ rows: entries, ...page }, offset),
     );
-    return { topic, entries, ...page };
+    return { topic, entries: topic === 'areas' ? structuredClone(entries) : entries, ...page };
   },
   format: (result) =>
     formatAnswer(result, { records: result.topic === 'known_issues' ? ['entries'] : [] }),
 });
 
-/** An entry and what a filter looks at. `names` are those that make it an exact match. */
+/** An entry and the normalized keys and word prefixes searched by a filter. */
 interface Listed {
   entry: Entry;
-  names: readonly string[];
+  keys: readonly string[];
   text: string;
 }
+
+// The area registry is fixed at build time. Resolve aliases and normalize names once, then copy only the page returned.
+const LISTED_AREAS = AREAS.map(areaEntry);
 
 async function entriesOf(topic: Topic, signal: AbortSignal): Promise<Listed[]> {
   switch (topic) {
     case 'areas':
-      return AREAS.map(areaEntry);
+      return LISTED_AREAS;
     case 'fuels':
       return FUELS.map(({ groups, name, publishedAs }) =>
         listed({ name, published_as: publishedAs, groups: [...groups] }, [name]),
@@ -197,9 +203,12 @@ async function entriesOf(topic: Topic, signal: AbortSignal): Promise<Listed[]> {
   }
 }
 
-/** An entry whose whole text is searched. */
-function listed(entry: Entry, names: readonly string[]): Listed {
-  return { entry, names, text: Object.values(entry).flat().join(' ') };
+function listed(
+  entry: Entry,
+  names: readonly string[],
+  text = Object.values(entry).flat().join(' '),
+): Listed {
+  return { entry, keys: names.map(nameKey), text: ` ${normalizeName(text)}` };
 }
 
 /** Zones and neighbours aren't searched: "NO2" means that zone, not the areas around it. */
@@ -207,8 +216,8 @@ function areaEntry(area: AreaRecord): Listed {
   const { aliases, code, country, eic, name, reports } = area;
   const types = area.types.map((type) => AREA_TYPES[type]);
   const parent = area.parent && areaByEic(area.parent)?.name;
-  return {
-    entry: {
+  return listed(
+    {
       code,
       name,
       eic,
@@ -218,14 +227,16 @@ function areaEntry(area: AreaRecord): Listed {
       ...(area.neighbours.length > 0 && { neighbours: codesOf(area.neighbours) }),
       time_zone: area.timeZone,
       market_day_zone: area.marketZone,
-      ...(aliases.length > 0 && { aliases: [...aliases] }),
+      ...(aliases.length > 0 && {
+        aliases: aliases.map((alias) => (areaNamed(alias) === area ? alias : `CTA|${alias}`)),
+      }),
       ...(area.from && { valid_from: area.from }),
       ...(area.to && { valid_to: area.to }),
       ...(reports.length > 0 && { reports: [...reports] }),
     },
-    names: [code, name, eic, ...aliases],
-    text: [code, name, parent, eic, country, ...types, ...aliases, ...reports].join(' '),
-  };
+    [code, name, eic, ...aliases],
+    [code, name, parent, eic, country, ...types, ...aliases, ...reports].join(' '),
+  );
 }
 
 function codesOf(eics: readonly Eic[]): string[] {
@@ -234,20 +245,18 @@ function codesOf(eics: readonly Eic[]): string[] {
 
 /**
  * Entries with every word of the filter at the start of a word, those named exactly so before the others. The parts of a
- * code, such as `12.1.D` or `DE-LU`, have to follow each other. A filter of nothing but signs finds nothing.
+ * code, such as `12.1.D` or `DE-LU`, have to follow each other.
  */
 function matching(entries: readonly Listed[], filter: string): Listed[] {
   const words = filter.split(/\s+/).map(normalizeName).filter(Boolean);
   const key = nameKey(filter);
-  const isExact = ({ names }: Listed) => names.some((name) => nameKey(name) === key);
-  const { exact = [], other = [] } = Object.groupBy(
-    entries.filter((entry) => {
-      if (isExact(entry)) return true;
-      const text = ` ${normalizeName(entry.text)}`;
-      return words.length > 0 && words.every((word) => text.includes(` ${word}`));
-    }),
-    (entry) => (isExact(entry) ? 'exact' : 'other'),
-  );
+  const exact: Listed[] = [];
+  const other: Listed[] = [];
+  for (const entry of entries) {
+    if (entry.keys.includes(key)) exact.push(entry);
+    else if (words.length && words.every((word) => entry.text.includes(` ${word}`)))
+      other.push(entry);
+  }
   return [...exact, ...other];
 }
 

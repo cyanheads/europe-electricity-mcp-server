@@ -19,7 +19,7 @@ import {
   optionalChoiceInput,
   resolveAreaInput,
   resolveFuelInput,
-  textInput,
+  wordInput,
 } from '@/mcp-server/tools/inputs.js';
 import {
   envelopeFields,
@@ -118,12 +118,21 @@ export const getInstalledCapacity = tool('eurogrid_get_installed_capacity', {
     ),
     areas: areasInput('Omit for every area.'),
     years: integersInput(
-      `Years to return, from ${FIRST_YEAR}. By unit, the units registered at any time in those years. Default: this year, or today by unit.`,
-    ),
+      `Four-digit years. By fuel, figures begin in ${FIRST_YEAR}. By unit, registration at any time in those years counts, including earlier years. Default: this year, or today by unit.`,
+    ).superRefine((years, ctx) => {
+      const invalid = years?.filter((year) => year < 1000 || year > 9999);
+      if (invalid?.length) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Use four-digit years such as 2026. Invalid years: ${invalid.join(', ')}.`,
+        });
+      }
+    }),
     fuels: listInput(
       `Fuels or groups to return, such as "nuclear", "wind", "coal". ${COAL_AND_GAS} Default: all.`,
     ),
-    unit: textInput(
+    unit: wordInput(
+      'Olkiluoto',
       'By unit only: part of a plant or unit name, its EIC code, or where no plant has the name, a place: "Olkiluoto", "17W100P100P03639", "Temelín".',
     ),
     status: optionalChoiceInput(STATUSES, 'By unit only. Default: commissioned.'),
@@ -151,7 +160,7 @@ export const getInstalledCapacity = tool('eurogrid_get_installed_capacity', {
     const now = getServices().now();
     const isByUnit = input.by === 'unit' || input.unit !== undefined || input.status !== undefined;
     const thisYear = new Date(now * 1000).getUTCFullYear();
-    const years = [...new Set(input.years ?? [thisYear])].sort((a, b) => a - b);
+    const years = input.years?.toSorted((a, b) => a - b) ?? [thisYear];
     // By unit the default is today, not the whole year.
     const periods =
       isByUnit && input.years === undefined ? [{ from: now, to: now + 1 }] : years.map(spanOfYear);
@@ -297,7 +306,9 @@ function byFuel(
   const zeroSpans = areas.flatMap((eic) => {
     const code = codeOf(eic);
     const yrs = zeroYears.get(code);
-    return yrs ? { area: code, first: String(yrs[0]), last: String(yrs.at(-1)) } : [];
+    return yrs
+      ? { area: code, count: yrs.length, first: String(yrs[0]), last: String(yrs.at(-1)) }
+      : [];
   });
   const notes = [
     ...[...absent].map(

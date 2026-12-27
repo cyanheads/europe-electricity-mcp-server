@@ -37,6 +37,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -89,6 +90,7 @@ const rowSchema = z
   .object({
     area: z.string().describe('Area code.'),
     start: z.string().describe('Start of the row, in local time.'),
+    duration_minutes: nativeDuration,
     fuel: z.string().describe('Fuel.'),
     output_mw: z.number().optional().describe('Measured output.'),
     consumption_mw: z
@@ -317,7 +319,7 @@ export const getGeneration = tool('eurogrid_get_generation', {
       input,
       envelope,
       sources: input.stage ? await sourcesAt('native') : [],
-      columns: STAGED_COLUMNS[input.source],
+      columns: { duration_minutes: 'INTEGER', ...STAGED_COLUMNS[input.source] },
     });
     // Every fuel of every country is more than a question about all of them needs.
     const isOverview = !input.areas && !wanted;
@@ -562,7 +564,7 @@ function rowTotals({ total, window: { zone } }: AreaGeneration, to: Resolution):
 
 /** The rows of one area and fuel. */
 function rowSource(
-  { source, window: { record, zone } }: AreaGeneration,
+  { source, total, window: { record, zone } }: AreaGeneration,
   { fuel, main, values }: FuelSeries,
   to: Resolution,
   totals: RowTotals,
@@ -593,6 +595,7 @@ function rowSource(
         start: formatLocal(totals.start[i] as number, zone),
         fuel,
         ...reported({
+          duration_minutes: isNative ? total.minutes[i] : undefined,
           output_mw: valueAt('output', i),
           consumption_mw: valueAt('consumption', i),
           share: source === 'actual' && hasMain ? roundShare(share) : undefined,

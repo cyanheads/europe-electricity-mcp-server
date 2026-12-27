@@ -40,7 +40,7 @@ it('answers each client, loads the current files on its own, and ends on SIGTERM
   const clients = [await server.connect(), await server.connect()];
   for (const client of clients) {
     expect(client.hello.serverInfo.name).toBe('europe-electricity-mcp-server');
-    expect((await client.request('tools/list')).tools).toHaveLength(13);
+    expect((await client.request('tools/list')).tools).toHaveLength(14);
     const prices = await client.call('eurogrid_get_prices', DAY);
     expect(prices.data.summary).toMatchObject([{ area: 'DE_LU', mean: 72.8 }]);
     expect(prices.text).toContain('| DE_LU | main | EUR | 72.8 |');

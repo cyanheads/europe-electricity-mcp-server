@@ -9,7 +9,7 @@ import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import type { DatasetId } from '@/services/types.js';
 
 /** Raise it with any change to `SCHEMA`: every version has a file of its own. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Name of the database in the cache directory. */
 export const CACHE_FILE = `cache-v${SCHEMA_VERSION}.db`;
@@ -88,6 +88,11 @@ create table capacity(file_id integer not null, area text not null, year integer
 create table storage_level(file_id integer not null, area text not null, year integer not null, week integer not null, mwh real);
 create table load_range(file_id integer not null, area text not null, horizon text not null, start integer not null,
   resolution text not null, min_mw real, max_mw real);
+create table reserve(file_id integer not null, area text not null, instance text not null,
+  delivery_start integer, delivery_end integer, procurement integer, horizon text, reserve_type text,
+  product text, source text, direction text, resolution text not null, currency text, price_type text,
+  first_start integer not null, last_start integer not null, periods text not null);
+create index reserve_window on reserve(file_id, area, first_start);
 `;
 
 const BUSY_TIMEOUT_MS = 15_000;

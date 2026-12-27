@@ -157,6 +157,10 @@ it('takes the rows of every table with a file and leaves those of the others', (
     segments: [[0, 1, 2]] as [number, number, number][],
   };
   const seed: Seed = {
+    files: [
+      { dataset: 'contracted_reserves', period: '2026-01' },
+      { dataset: 'contracted_reserves', period: '2026-12' },
+    ],
     notices: [
       { ...notice, month: '2026-01' },
       { ...notice, month: '2026-12' },
@@ -172,11 +176,14 @@ it('takes the rows of every table with a file and leaves those of the others', (
     })),
   };
   withCache(seed, [], (db) => {
-    expect(evict(db, { cacheMaxMb: 0, keep: [], now: utc('2026-12-24') })).toHaveLength(4);
-    const counts = ['notice', 'load_range', 'storage_level', 'series', 'day'].map(
+    db.exec(`insert into reserve(file_id, area, instance, resolution, first_start, last_start, periods)
+      select id, 'A', period, 'PT15M', 0, 0, '[[0,1,2,null]]' from file where dataset='contracted_reserves'`);
+    expect(evict(db, { cacheMaxMb: 0, keep: [], now: utc('2026-12-24') })).toHaveLength(5);
+    const counts = ['notice', 'load_range', 'storage_level', 'series', 'day', 'reserve'].map(
       (table) => db.prepare(`select count(*) n from ${table}`).get()?.n,
     );
-    expect(counts).toEqual([1, 1, 1, 1, 1]);
-    expect(filesIn(db)).toHaveLength(4);
+    expect(counts).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(db.prepare('select instance from reserve').get()?.instance).toBe('2026-12');
+    expect(filesIn(db)).toHaveLength(5);
   });
 });

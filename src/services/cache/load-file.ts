@@ -9,6 +9,7 @@ import { collectNotices } from '@/services/cache/collect-notices.js';
 import { collectSeries } from '@/services/cache/collect-series.js';
 import { collectTable, type TableRows } from '@/services/cache/collect-tables.js';
 import { deleteFile, evict } from '@/services/cache/evict.js';
+import { collectReserves } from '@/services/cache/reserves.js';
 import { FormatChangedError, readTsv, type TsvRow } from '@/services/cache/tsv.js';
 import { DamagedZipError, unzip } from '@/services/cache/zip.js';
 import type {
@@ -130,6 +131,8 @@ function store(job: LoadJob, contents: Contents, rows: number): FileKey[] {
 
 function collectorFor(dataset: DatasetId, columns: string[]): Collector {
   switch (dataset) {
+    case 'contracted_reserves':
+      return collectReserves(columns);
     case 'hydro_storage':
     case 'installed_capacity':
     case 'load_forecast_long':

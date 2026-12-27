@@ -88,7 +88,7 @@ export function startServer({
   mkdirSync(paths.home);
   if (seed) {
     mkdirSync(paths.cache);
-    seedCache(join(paths.cache, 'cache-v1.db'), seed);
+    seedCache(join(paths.cache, 'cache-v2.db'), seed);
   }
   const record = join(dir, 'requests.json');
   const child = spawn(BUN, ['--preload', PLATFORM, ENTRY], {

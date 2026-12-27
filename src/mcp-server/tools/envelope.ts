@@ -30,7 +30,12 @@ const DEFAULT_GAP_BUDGET = 100;
 const MIN_GAPS_PER_ENTRY = 3;
 
 /** What the answers call each area type. */
-export const AREA_TYPES = { BZN: 'price_zone', CTY: 'country', CTA: 'control_area' } as const;
+export const AREA_TYPES = {
+  BZN: 'price_zone',
+  CTY: 'country',
+  CTA: 'control_area',
+  SCA: 'scheduling_area',
+} as const;
 
 /** What both envelopes are made of. */
 export interface AnswerParts {
@@ -48,6 +53,7 @@ export interface AreaCoverage {
   /** For a border the counterpart, for a unit the area it is in. */
   area: AreaRecord;
   entry: CoverageEntry;
+  priceMarket?: 'day_ahead' | 'intraday';
   zone: string;
 }
 
@@ -240,7 +246,10 @@ export function gapsNotice({
 }
 
 /** What an area with several types is read as: the zone for what is priced or filed per zone, else the country (R12). */
+export function typeReadAs(record: AreaRecord, use: 'flow'): Exclude<AreaType, 'SCA'>;
+export function typeReadAs(record: AreaRecord, use: AreaUse): AreaType;
 export function typeReadAs({ types }: AreaRecord, use: AreaUse): AreaType {
+  if (use === 'reserve' && types.includes('SCA')) return 'SCA';
   const order: readonly AreaType[] =
     use === 'national' || use === 'flow' ? ['CTY', 'BZN', 'CTA'] : ['BZN', 'CTY', 'CTA'];
   return order.find((type) => types.includes(type)) ?? 'CTA';

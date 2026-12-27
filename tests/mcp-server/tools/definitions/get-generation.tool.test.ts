@@ -414,6 +414,7 @@ describe('output by fuel', () => {
       {
         start_utc: expect.stringContaining('2026-12-23'),
         start_local: '2026-12-23T05:00:00+01:00',
+        duration_minutes: 60,
         area: 'FR',
         fuel: 'pumped_storage',
         output_mw: null,
@@ -526,6 +527,7 @@ describe('the wind and solar forecasts', () => {
     expect(result.rows).toEqual([
       {
         start_local: '2026-12-23T00:00:00+01:00',
+        duration_minutes: 60,
         area: 'NL',
         fuel: 'solar',
         day_ahead_mw: 10,
@@ -694,6 +696,8 @@ describe('published zeros (R8)', () => {
     expect(ba.data.outcome).toBe('complete');
     // 21 hours * 800 lignite + 7 hours * 40 solar = 17,080 MWh.
     expect(ba.data.summary[0].total_output_mwh).toBe(17080);
+    expect(ba.data.rows[0].duration_minutes).toBe(60);
+    expect(ba.text).toContain('duration_minutes');
     expect(missingFromText(ba)).toEqual([]);
 
     const hr = await zeroTools.call(getGeneration, {
@@ -721,7 +725,7 @@ describe('published zeros (R8)', () => {
 
   it('warns when total actual output is 0 with at least two fuels reported, across fuels filters, resolutions, and multi-area calls', async () => {
     const baNote =
-      'Actual generation by fuel: published 0 for BA (2025-12-01T18:00:00+01:00 to 2025-12-01T20:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Actual generation by fuel: published 0 for BA (3 intervals, first 2025-12-01T18:00:00+01:00, last 2025-12-01T20:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     const native = await zeroTools.call(getGeneration, {
       areas: ['Bosnia and Herzegovina'],
       from: '2025-12-01',
@@ -752,7 +756,7 @@ describe('published zeros (R8)', () => {
       limit: 0,
     });
     const multiNote =
-      'Actual generation by fuel: published 0 for BA (2025-12-01T18:00:00+01:00 to 2025-12-01T20:00:00+01:00), MD (2025-12-01T04:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Actual generation by fuel: published 0 for BA (3 intervals, first 2025-12-01T18:00:00+01:00, last 2025-12-01T20:00:00+01:00), MD (1 interval, 2025-12-01T04:00:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(multi.data.notes).toContain(multiNote);
     expect(multi.text).toContain(multiNote);
     expect(missingFromText(multi)).toEqual([]);

@@ -36,6 +36,7 @@ const DATA_TOOLS = [
   'eurogrid_get_flows',
   'eurogrid_search_outages',
   'eurogrid_get_imbalance_prices',
+  'eurogrid_get_contracted_reserves',
   'eurogrid_get_installed_capacity',
   'eurogrid_get_unit_generation',
   'eurogrid_get_hydro_storage',
@@ -51,6 +52,7 @@ const LIMITS: Readonly<Record<string, [fallback: number, cap: number]>> = {
   eurogrid_get_flows: [100, 8000],
   eurogrid_search_outages: [25, 1000],
   eurogrid_get_imbalance_prices: [100, 5000],
+  eurogrid_get_contracted_reserves: [100, 2000],
   eurogrid_get_installed_capacity: [100, 3500],
   eurogrid_get_unit_generation: [100, 8000],
   eurogrid_get_hydro_storage: [60, 4000],
@@ -66,6 +68,7 @@ const STAGING_TOOLS = [
   'eurogrid_get_flows',
   'eurogrid_search_outages',
   'eurogrid_get_imbalance_prices',
+  'eurogrid_get_contracted_reserves',
   'eurogrid_get_unit_generation',
 ];
 

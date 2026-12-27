@@ -92,6 +92,12 @@ const MONTHLY = [
 ];
 
 describe('a pass', () => {
+  it('leaves procurement files to calls that request them', async () => {
+    start();
+    await until(() => vi.getTimerCount() === 1);
+    expect(asked.some((name) => name.startsWith('contracted_reserves '))).toBe(false);
+  });
+
   it.each([
     ['2026-12-24T06:00:00Z', '2026-12', '2026-11', '2026'],
     ['2027-01-01T00:00:00Z', '2027-01', '2026-12', '2027'],

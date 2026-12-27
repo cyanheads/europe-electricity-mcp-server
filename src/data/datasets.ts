@@ -241,6 +241,17 @@ export const DATASETS: Readonly<Record<DatasetId, DatasetInfo>> = {
     due: 'No fixed time; each area publishes and finalises its figures on its own schedule. A value counts as missing after 180 days.',
     tools: ['eurogrid_get_imbalance_prices'],
   },
+  contracted_reserves: {
+    id: 'contracted_reserves',
+    title: 'Contracted balancing reserves and prices paid',
+    number: '17.1.B_C',
+    folderTitle: 'AmountAndPricesPaidOfBalancingReservesUnderContract',
+    span: 'month',
+    firstPeriod: '2014-03',
+    licence: 'cc_by_4_0',
+    due: 'Prices within an hour after procurement ends. Volumes two hours before the next procurement, or by its start for faster cycles.',
+    tools: ['eurogrid_get_contracted_reserves'],
+  },
   hydro_storage: {
     id: 'hydro_storage',
     title: 'Energy stored in reservoirs and hydro storage plants, by week',

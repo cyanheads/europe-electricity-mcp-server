@@ -98,6 +98,13 @@ describe('the export log', () => {
   const filenames = (...names: string[]) =>
     parseExportLog(logOf(...names)).map(({ filename }) => filename);
 
+  it('maps the combined 17.1.B_C publication to its own monthly reserve file', () => {
+    const folder = 'AmountAndPricesPaidOfBalancingReservesUnderContract_17.1.B_C_r3.1';
+    expect(seen(logOf(`2026_12_${folder}`))).toEqual([
+      ['contracted_reserves 2026-12', folder, `2026_12_${folder}.csv`, '2026-12-24T04:07:32'],
+    ]);
+  });
+
   it('takes the highest revision of a file, read as numbers, whichever is listed first', () => {
     const revisions = ['r3', 'r3.9', 'r3.10', 'r3.2'].map(
       (r) => `2026_12_EnergyPrices_12.1.D_${r}`,

@@ -9,7 +9,7 @@ import type { DatasetId, FileKey } from '@/services/types.js';
 const MB = 1024 * 1024;
 
 /** The tables whose rows belong to a file, apart from `day`, whose rows belong to a series. */
-const TABLES = ['series', 'notice', 'unit', 'capacity', 'storage_level', 'load_range'];
+const TABLES = ['series', 'notice', 'unit', 'capacity', 'storage_level', 'load_range', 'reserve'];
 
 type FileRow = { dataset: DatasetId; id: number; period: string };
 

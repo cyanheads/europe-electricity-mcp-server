@@ -36,6 +36,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -83,8 +84,7 @@ const MAX_DAYS = 366;
 const LIMIT = countLimit({ default: 100, cap: 8000 });
 const FIRST_OFFERED_PERIOD = DATASETS.offered_capacity.firstPeriod;
 const FIRST_OFFERED_EPOCH = Date.parse(`${FIRST_OFFERED_PERIOD}-01T00:00:00Z`) / 1000;
-const OFFERED_ZONE_HINT_CODES = new Set(['DE', 'NO', 'DK', 'SE']);
-const OFFERED_ITALY_HINT_CODES = new Set(['IT-NORTH', 'IT-SOUTH']);
+type BorderLevel = Exclude<AreaType, 'SCA'>;
 
 /** The series behind each basis. */
 const BASES = {
@@ -105,6 +105,7 @@ const rowSchema = z
   .object({
     counterpart: z.string().describe('Code of the neighbour, or "total" for all listed borders.'),
     start: z.string().describe('Start of the row, in local time.'),
+    duration_minutes: nativeDuration,
     net_mw: z
       .number()
       .optional()
@@ -422,6 +423,7 @@ export const getFlows = tool('eurogrid_get_flows', {
       envelope,
       sources: input.stage ? await sourcesAt('native') : [],
       columns: {
+        duration_minutes: 'INTEGER',
         counterpart: 'VARCHAR',
         net_mw: 'DOUBLE',
         export_mw: 'DOUBLE',
@@ -487,7 +489,7 @@ interface Border extends Flow {
 interface CounterpartChoice {
   /** Nothing at all is published for the area in these months. */
   isEmpty: boolean;
-  level: AreaType;
+  level: BorderLevel;
   notes: string[];
   /** By code. */
   partners: AreaRecord[];
@@ -532,7 +534,7 @@ function chooseCounterparts(
     });
   }
 
-  const ownLevel = (partner: AreaRecord): AreaType =>
+  const ownLevel = (partner: AreaRecord): BorderLevel =>
     partner.types.includes(level) ? level : partner.types.includes('BZN') ? 'BZN' : 'CTA';
   if (listed.includes(named)) return { ...answer([named]), level: ownLevel(named) };
   const inside = partsOf(named, listed);
@@ -632,7 +634,13 @@ async function loadOfferedCapacity(
     : [];
   if (files.length === 0) return { borders, notes, ready: [] };
 
-  const partnerEics = borders.map(({ partner }) => partner.eic);
+  const alternatives = new Map(
+    borders.map(({ partner }) => [partner, offerAlternatives(record, partner, span)]),
+  );
+  const pairs = [...alternatives.values()].flat();
+  const partnerEics = [
+    ...new Set([...borders.map(({ partner }) => partner.eic), ...pairs.map(({ to }) => to.eic)]),
+  ];
   const loaded = await withOptionalFiles(ctx, files, async (ensured, read) => {
     if (ensured.ready.length === 0) return [];
     const readyPeriods = new Set(ensured.ready.map(({ file }) => file.period));
@@ -640,14 +648,46 @@ async function loadOfferedCapacity(
       readyPeriods.has(new Date(month.from * 1000).toISOString().slice(0, 7)),
     );
     const query = { dataset: 'offered_capacity', columns: ['offered'] } as const;
-    const own = [record.eic];
+    const own = [...new Set([record.eic, ...pairs.map(({ from }) => from.eic)])];
     const chunks = await eachSlice(readyMonths, ctx.signal, (month) =>
       read((db) => [
         ...readSeries(db, { ...query, areas: own, partners: partnerEics, span: month }),
         ...readSeries(db, { ...query, areas: partnerEics, partners: own, span: month }),
       ]),
     );
-    return chunks.flat();
+    const series = chunks.flat();
+    if (!isUnsettled(ensured)) {
+      await eachSlice(pairs, ctx.signal, (pair) => {
+        const { from, to } = pair;
+        const directions = [
+          [from.eic, to.eic],
+          [to.eic, from.eic],
+        ] as const;
+        for (const [a, b] of directions) {
+          const offers = series.filter((s) => s.area === a && s.partner === b);
+          if (!offers.length) continue;
+          const offered = toTimeline(offers, span);
+          if (!hasValue(offered)) continue;
+          // The suggested call needs a schedule on the same border to return the offer.
+          pair.available = read((db) =>
+            directions.some(([area, partner]) => {
+              const schedules = readSeries(db, {
+                ...BASES.scheduled_day_ahead,
+                areas: [area],
+                partners: [partner],
+                span,
+              });
+              const grid = toTimeline(schedules, span);
+              return regrid(offered, grid).value.some(
+                (mw, i) => !Number.isNaN(mw) && !Number.isNaN(grid.value[i]),
+              );
+            }),
+          );
+          if (pair.available) break;
+        }
+      });
+    }
+    return series;
   });
 
   if ('error' in loaded) {
@@ -700,7 +740,17 @@ async function loadOfferedCapacity(
       return hasValue(offeredExports) || hasValue(offeredImports) ? [] : [partner];
     });
     if (missing.length > 0) {
-      const hints = offeredLevelHints(record, missing);
+      const hints = missing.flatMap((partner) =>
+        (alternatives.get(partner) ?? []).flatMap(({ from, to, available }) => {
+          if (!available) return [];
+          const changes = [];
+          if (from !== record)
+            changes.push(`${from.code === 'IT' ? '"Italy"' : from.code} as area`);
+          if (to !== partner)
+            changes.push(`${to.code === 'IT' ? '"Italy"' : to.code} as counterpart`);
+          return [`For ${partner.code}, pass ${changes.join(' and ')}.`];
+        }),
+      );
       const hint = hints.length > 0 ? ` ${hints.join(' ')}` : '';
       notes.push(
         `No offered day-ahead transfer capacity is published for ${missing.map(({ code }) => code).join(', ')} in this window.${hint}`,
@@ -710,36 +760,31 @@ async function loadOfferedCapacity(
   return { borders: enriched, notes, ready: ensured.ready };
 }
 
-/** Level hints for missing offered capacity: zone vs country area/counterpart guidance. */
-function offeredLevelHints(record: AreaRecord, missing: readonly AreaRecord[]): string[] {
-  if (!record.types.includes('BZN')) {
-    const needsZone =
-      OFFERED_ZONE_HINT_CODES.has(record.code) ||
-      missing.some(({ code }) => OFFERED_ZONE_HINT_CODES.has(code));
-    return needsZone ? ['Pass a price zone as area.'] : [];
-  }
-  const hints: string[] = [];
-  if (
-    OFFERED_ITALY_HINT_CODES.has(record.code) &&
-    missing.some(({ country }) => country !== 'IT')
-  ) {
-    hints.push('Ask for "Italy" as area.');
-  }
-  const zoneCounterparts = missing.flatMap(({ code }) =>
-    OFFERED_ZONE_HINT_CODES.has(code) ? code : [],
-  );
-  if (zoneCounterparts.length > 0) {
-    hints.push(`For ${zoneCounterparts.join(', ')}, pass a price zone as counterpart.`);
-  }
-  if (record.country !== 'IT') {
-    const italyCounterparts = missing.flatMap(({ code }) =>
-      OFFERED_ITALY_HINT_CODES.has(code) ? code : [],
-    );
-    if (italyCounterparts.length > 0) {
-      hints.push(`For ${italyCounterparts.join(', ')}, pass "Italy" as counterpart.`);
+/** Alternate levels are only candidates for advice. They never supply figures for another border. */
+function offerAlternatives(record: AreaRecord, partner: AreaRecord, span: Span) {
+  if (record.country === partner.country) return [];
+  const levels = (area: AreaRecord) => {
+    if (area.country === 'IT' && area.parent) {
+      const country = areaByEic(area.parent);
+      if (country?.code === 'IT') return [area, country];
     }
-  }
-  return hints;
+    if (area.types.includes('BZN') || area.code === 'IT') return [area];
+    return [
+      area,
+      ...(area.zones ?? []).flatMap((eic) => {
+        const zone = areaByEic(eic);
+        return zone && zone !== area && publishedPart(zone, span, 'schedules') ? [zone] : [];
+      }),
+    ];
+  };
+  const partners = levels(partner);
+  return levels(record).flatMap((from) =>
+    partners.flatMap((to) => {
+      if (from === to || (from === record && to === partner)) return [];
+      if (from === record && !record.types.includes('BZN')) return [];
+      return [{ from, to, available: false }];
+    }),
+  );
 }
 
 /** Start of the first UTC day on which any of the series has a value. */
@@ -960,6 +1005,7 @@ function flowRows(counterpart: string, flow: Flow, to: Resolution, zone: string)
       counterpart,
       start: formatLocal(start[i] as number, zone),
       ...reported({
+        duration_minutes: to === 'native' ? flow.net.minutes[i] : undefined,
         net_mw: roundPower(net[i] as number),
         export_mw: mean(exports, i),
         import_mw: mean(imports, i),

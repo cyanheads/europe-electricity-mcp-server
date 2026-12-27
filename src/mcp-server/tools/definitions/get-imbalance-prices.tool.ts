@@ -4,7 +4,6 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { STATUS_VALUES } from '@/data/datasets.js';
 import { countLimit } from '@/mcp-server/tools/count-limit.js';
 import {
   type AreaCoverage,
@@ -32,6 +31,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -53,7 +53,11 @@ import {
   addUp,
   energyIn,
   filesVolumes,
+  rankedVolumes,
+  STATUSES,
+  statusRank,
   type VolumeSource,
+  type VolumeTimeline,
   volumeSourceOf,
 } from '@/services/series/imbalance-volume.js';
 import {
@@ -97,21 +101,13 @@ const COMPONENTS = [
 const FIGURES = ['surplus', 'deficit', ...COMPONENTS] as const;
 type Figure = (typeof FIGURES)[number];
 
-/** From the most final to the least. */
-const STATUSES = ['final', 'not_stated', 'provisional'] as const;
-/** The place in `STATUSES` of each stored status. */
-const RANKS = STATUS_VALUES.map((status) =>
-  STATUSES.indexOf(
-    status === 'Final' ? 'final' : status === 'Intermediate' ? 'provisional' : 'not_stated',
-  ),
-);
-
 const component = (description: string) => z.number().optional().describe(description);
 
 const rowSchema = z
   .object({
     area: z.string().describe('Area code.'),
     start: z.string().describe('Start of the row, local time.'),
+    duration_minutes: nativeDuration,
     currency: z.string().optional().describe('Currency of the prices, per MWh. Never converted.'),
     surplus_price: z.number().optional().describe('Price for a surplus; payment says who pays.'),
     deficit_price: z.number().optional().describe('Price for a deficit; payment says who pays.'),
@@ -131,6 +127,12 @@ const rowSchema = z
       .optional()
       .describe(
         'Net imbalance of the whole system: positive when it was long, negative when it was short.',
+      ),
+    volume_status: z
+      .enum(STATUSES)
+      .optional()
+      .describe(
+        'Least final status among the volumes summed across intervals and control areas. Absent without a volume.',
       ),
     status: z
       .enum(STATUSES)
@@ -179,6 +181,16 @@ const summarySchema = z
       .describe(
         'Net imbalance of the system, added up over the published intervals: positive when it was long. Coverage says how many have one.',
       ),
+    volume_status: z
+      .object({
+        final: z.number().int().describe('Intervals with a final volume.'),
+        provisional: z.number().int().describe('Intervals whose volume can still change.'),
+        not_stated: z.number().int().describe('Intervals whose volume comes without a status.'),
+      })
+      .optional()
+      .describe(
+        'Native volume intervals counted once each, independently of prices and paging. Absent without a volume.',
+      ),
     volume_area: z
       .string()
       .optional()
@@ -197,7 +209,7 @@ type Summary = z.infer<typeof summarySchema>;
 export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
   title: 'eurogrid_get_imbalance_prices',
   description:
-    "Get what the grid operator paid or charged parties that were out of balance: the price for a surplus and for a deficit, the system's surplus or deficit, and whether the figures are final. Relevant to batteries, traders and anyone settling imbalances. Prices are per MWh in the published currency.",
+    "Get what the grid operator paid or charged parties that were out of balance: the price for a surplus and for a deficit, the system's surplus or deficit, and whether the figures are final. Prices are per MWh in the published currency. For capacity payments use eurogrid_get_contracted_reserves.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     areas: areasInput('Omit for every imbalance area.'),
@@ -283,6 +295,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
       envelope,
       sources: input.stage ? parts.flatMap(({ rows }) => rows.at(-1) ?? []) : [],
       columns: {
+        duration_minutes: 'INTEGER',
         area: 'VARCHAR',
         currency: 'VARCHAR',
         surplus_price: 'DOUBLE',
@@ -295,6 +308,7 @@ export const getImbalancePrices = tool('eurogrid_get_imbalance_prices', {
         components_deficit_financial_neutrality: 'DOUBLE',
         system_volume_mwh: 'DOUBLE',
         status: 'VARCHAR',
+        volume_status: 'VARCHAR',
       },
     });
     notify(
@@ -344,8 +358,6 @@ interface AreaFigures {
 /** The system volume that goes with an area's prices. */
 interface Volume extends VolumeSource {
   isFiled: boolean;
-  /** Whether any of it in the window can still change. */
-  isProvisional: boolean;
 }
 
 /** Reads and reduces one area. */
@@ -392,19 +404,7 @@ function readArea(
   const volumes = addUp(ofColumn(stored.volumes, 'volume'), sources.length);
   const isFiled = volumes.length > 0 || sources.some(filesVolumes);
   const volumeOnSpan = toTimeline(volumes, span);
-  const volumeStatuses = volumeAreas.map((eic) =>
-    valuesOn(
-      ofColumn(stored.volumes, 'status').filter(({ area }) => area === eic),
-      volumeOnSpan,
-    ),
-  );
-  const volume: Volume = {
-    ...source,
-    isFiled,
-    isProvisional: volumeStatuses.some((codes) =>
-      codes.some((code) => RANKS[code] === STATUSES.indexOf('provisional')),
-    ),
-  };
+  const volume: Volume = { ...source, isFiled };
 
   const now = getServices().now();
   const isPrice = ({ column }: StoredSeries) => column === 'surplus' || column === 'deficit';
@@ -449,7 +449,15 @@ function readArea(
     to: Math.ceil(span.to / HOUR) * HOUR,
   };
   const isUncut = hours.from === span.from && hours.to === span.to;
-  const shared = { volume: isUncut ? volumeOnSpan : toTimeline(volumes, hours), zone };
+  const shared = {
+    volume: rankedVolumes(
+      isUncut ? volumeOnSpan : toTimeline(volumes, hours),
+      volumes,
+      ofColumn(stored.volumes, 'status'),
+      sources.length,
+    ),
+    zone,
+  };
   const inCurrencies = byCurrency(stored.prices, span).map((part, _, { length }) => ({
     ...part,
     grid: length === 1 ? priceOnSpan : toTimeline(part.series.filter(isPrice), part.span),
@@ -476,7 +484,7 @@ function partOf(
     grid: Timeline;
     series: readonly StoredSeries[];
     span: Span;
-    volume: Timeline;
+    volume: VolumeTimeline;
     zone: string;
   },
   { code: area }: AreaRecord,
@@ -496,17 +504,18 @@ function partOf(
   const ranks = grid.start.map((_, i) =>
     Number.isNaN(surplus?.[i] ?? Number.NaN) && Number.isNaN(deficit?.[i] ?? Number.NaN)
       ? Number.NaN
-      : (RANKS[status[i] as number] ?? STATUSES.indexOf('not_stated')),
+      : statusRank(status[i] as number),
   );
   const counts = STATUSES.map((_, rank) => ranks.filter((own) => own === rank).length);
   const [final = 0, notStated = 0, provisional = 0] = counts;
   const priced = final + notStated + provisional;
 
   const isSum = sources.length > 1;
-  const total = energyIn(volume, {
+  const energy = energyIn(volume, {
     start: Float64Array.of(span.from),
     end: Float64Array.of(span.to),
-  }).mwh[0] as number;
+  });
+  const total = energy.mwh[0] as number;
 
   const statsFor = (value: Float64Array | undefined) => {
     const stats = value && statsOf({ ...grid, value });
@@ -554,6 +563,7 @@ function partOf(
         }),
         ...(hasVolume && {
           system_volume_mwh: roundPower(total),
+          volume_status: energy.counts,
           ...(holder.code !== area && { volume_area: holder.code }),
         }),
         status: { final, provisional, not_stated: notStated },
@@ -581,7 +591,7 @@ function rowsOf(
     grid: Timeline;
     isSum: boolean;
     ranks: Float64Array;
-    volume: Timeline;
+    volume: VolumeTimeline;
     zone: string;
   },
   to: Resolution,
@@ -617,11 +627,13 @@ function rowsOf(
         area,
         start: formatLocal(start[i] as number, zone),
         ...reported({
+          duration_minutes: to === 'native' ? grid.minutes[i] : undefined,
           currency: isPriced ? currency : undefined,
           surplus_price: price('surplus'),
           deficit_price: price('deficit'),
           components: Object.keys(components).length > 0 ? components : undefined,
           system_volume_mwh: energy.isWhole[i] === 1 && !isSum ? mwh : roundPower(mwh),
+          volume_status: STATUSES[energy.ranks[i] as number],
           status: isPriced ? STATUSES[leastFinal[i] as number] : undefined,
           unreported_intervals: isPublished ? undefined : buckets?.absent[i] || undefined,
           unreported_volume_intervals:
@@ -689,8 +701,8 @@ function notesOn(areas: readonly AreaFigures[]): string[] {
   const without = areas.filter(({ volume }) => !volume.isFiled);
   if (without.length > 0) notes.push(`No system volume is published for ${codes(without)}.`);
   const unsettled = areas.filter(
-    ({ parts, volume }) =>
-      volume.isProvisional &&
+    ({ parts }) =>
+      parts.some(({ summary }) => summary?.volume_status?.provisional) &&
       parts.some(
         ({ summary }) => summary && summary.status.final > 0 && summary.status.provisional === 0,
       ),

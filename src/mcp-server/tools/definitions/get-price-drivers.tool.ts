@@ -18,6 +18,7 @@ import {
 } from '@/mcp-server/tools/inputs.js';
 import {
   fuelTotalSchema,
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pointField,
@@ -255,6 +256,7 @@ const outagesSchema = z
 const rowSchema = z
   .object({
     start: z.string().describe('Start of the row, local time of the market day.'),
+    duration_minutes: nativeDuration,
     ...forecastFields,
     ...actualFields,
   })
@@ -447,7 +449,7 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
           ({ dataset, period }) => dataset === source && monthsOf(day).includes(period),
         ),
       });
-      return { area: record, entry, zone };
+      return { area: record, entry, priceMarket: 'day_ahead' as const, zone };
     });
     const envelope = await buildSeriesEnvelope(ctx, {
       ...call,
@@ -535,7 +537,11 @@ export const getPriceDrivers = tool('eurogrid_get_price_drivers', {
       ...(outages && { outages }),
       rows: figuresByRow(series, rows).flatMap((figures, i) =>
         Object.keys(figures).length > 0
-          ? { start: formatLocal(rows.start[i] as number, zone), ...figures }
+          ? {
+              start: formatLocal(rows.start[i] as number, zone),
+              ...(input.resolution === 'native' && { duration_minutes: rows.minutes[i] }),
+              ...figures,
+            }
           : [],
       ),
     };

@@ -68,7 +68,7 @@ async function failureOf(loader: Loader, file: FileKey, signal: AbortSignal): Pr
   }
 }
 
-/** This month and the last of every monthly dataset but the long-term forecasts, this year's reservoirs, and the single files. */
+/** Long-term forecasts and contracted reserves load only on demand. */
 function currentFiles(now: number): FileKey[] {
   const today = new Date(now * 1000);
   const [year, month] = [today.getUTCFullYear(), today.getUTCMonth()];
@@ -77,6 +77,6 @@ function currentFiles(now: number): FileKey[] {
   );
   const periods = { all: ['all'], month: months, year: [String(year)] };
   return Object.values(DATASETS)
-    .filter(({ id }) => id !== 'load_forecast_long')
+    .filter(({ id }) => id !== 'load_forecast_long' && id !== 'contracted_reserves')
     .flatMap(({ id, span }) => periods[span].map((period) => ({ dataset: id, period })));
 }

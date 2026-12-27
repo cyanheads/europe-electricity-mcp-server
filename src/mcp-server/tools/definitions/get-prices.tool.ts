@@ -32,6 +32,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -107,6 +108,7 @@ const rowSchema = z
     auction: auctionField,
     currency: currencyField,
     start: z.string().describe('Start of the row, local time of the market day.'),
+    duration_minutes: nativeDuration,
     price: z
       .number()
       .describe('Price per MWh as published, or the mean where a row spans several intervals.'),
@@ -250,7 +252,12 @@ export const getPrices = tool('eurogrid_get_prices', {
       },
       ensured: [ensured],
       gapsLimit: input.gaps_limit,
-      coverage: zones.map(({ entry, record, zone }) => ({ area: record, entry, zone })),
+      coverage: zones.map(({ entry, record, zone }) => ({
+        area: record,
+        entry,
+        priceMarket: input.market,
+        zone,
+      })),
       notes: [
         ...(input.market === 'intraday' && input.auction === 'second'
           ? ['auction applies to day-ahead prices only and was not used.']
@@ -278,7 +285,13 @@ export const getPrices = tool('eurogrid_get_prices', {
       input,
       envelope,
       sources: input.stage ? prices.map((series) => rowsOf(series, 'native')) : [],
-      columns: { area: 'VARCHAR', auction: 'VARCHAR', currency: 'VARCHAR', price: 'DOUBLE' },
+      columns: {
+        duration_minutes: 'INTEGER',
+        area: 'VARCHAR',
+        auction: 'VARCHAR',
+        currency: 'VARCHAR',
+        price: 'DOUBLE',
+      },
     });
     notify(
       ctx,
@@ -417,6 +430,7 @@ function rowsOf(
         auction,
         currency,
         start: formatLocal(starts[i] as number, zone),
+        duration_minutes: prices.minutes[i],
         price: value[i] as number,
       }),
     };

@@ -14,21 +14,31 @@ describe('zeroNote', () => {
     expect(zeroNote('load', [undefined, undefined])).toEqual([]);
   });
 
-  it('formats a single point without a range and a distinct pair with "to"', () => {
+  it('labels the count and distinguishes a single zero from scattered zeros', () => {
     expect(
       zeroNote('load_forecast', [
-        { area: 'EE', first: '2026-11-08T15:15:00+02:00', last: '2026-11-08T15:15:00+02:00' },
+        {
+          area: 'EE',
+          count: 1,
+          first: '2026-11-08T15:15:00+02:00',
+          last: '2026-11-08T15:15:00+02:00',
+        },
       ]),
     ).toEqual([
-      'Day-ahead load forecast: published 0 for EE (2026-11-08T15:15:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
+      'Day-ahead load forecast: published 0 for EE (1 interval, 2026-11-08T15:15:00+02:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
     ]);
 
     expect(
       zeroNote('load', [
-        { area: 'MK', first: '2026-11-25T00:00:00+01:00', last: '2026-12-01T23:00:00+01:00' },
+        {
+          area: 'MK',
+          count: 2,
+          first: '2026-11-25T00:00:00+01:00',
+          last: '2026-12-01T23:00:00+01:00',
+        },
       ]),
     ).toEqual([
-      'Actual total load: published 0 for MK (2026-11-25T00:00:00+01:00 to 2026-12-01T23:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
+      'Actual total load: published 0 for MK (2 intervals, first 2026-11-25T00:00:00+01:00, last 2026-12-01T23:00:00+01:00). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
     ]);
   });
 
@@ -36,12 +46,12 @@ describe('zeroNote', () => {
     expect(
       zeroNote('hydro_storage', [
         undefined,
-        { area: 'GE', first: '2021-W01', last: '2026-W43' },
+        { area: 'GE', count: 2, first: '2021-W01', last: '2026-W43' },
         undefined,
-        { area: 'SI', first: '2025-W13', last: '2025-W13' },
+        { area: 'SI', count: 1, first: '2025-W13', last: '2025-W13' },
       ]),
     ).toEqual([
-      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2021-W01 to 2026-W43), SI (2025-W13). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
+      'Energy stored in reservoirs and hydro storage plants, by week: published 0 for GE (2 weeks, first 2021-W01, last 2026-W43), SI (1 week, 2025-W13). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.',
     ]);
   });
 
@@ -53,9 +63,9 @@ describe('zeroNote', () => {
     ['hydro_storage', 'Energy stored in reservoirs and hydro storage plants, by week'],
     ['generation', 'Actual generation by fuel'],
   ])('names dataset %s by its canonical title', (dataset, title) => {
-    const [note] = zeroNote(dataset, [{ area: 'SK', first: '2026', last: '2026' }]);
+    const [note] = zeroNote(dataset, [{ area: 'SK', count: 1, first: '2026', last: '2026' }]);
     expect(note).toBe(
-      `${title}: published 0 for SK (2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.`,
+      `${title}: published 0 for SK (1 ${dataset === 'installed_capacity' ? 'year' : dataset === 'hydro_storage' ? 'week' : 'interval'}, 2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.`,
     );
   });
 });
@@ -79,6 +89,7 @@ describe('timelineZeroSpan', () => {
     const single = timeline(['2026-11-08T13:00Z', '2026-11-08T13:15Z'], [850, 0]);
     expect(timelineZeroSpan('EE', single, 'Europe/Tallinn')).toEqual({
       area: 'EE',
+      count: 1,
       first: '2026-11-08T15:15:00+02:00',
       last: '2026-11-08T15:15:00+02:00',
     });
@@ -89,6 +100,7 @@ describe('timelineZeroSpan', () => {
     );
     expect(timelineZeroSpan('MK', range, 'Europe/Skopje')).toEqual({
       area: 'MK',
+      count: 2,
       first: '2026-11-25T00:00:00+01:00',
       last: '2026-11-25T02:00:00+01:00',
     });
@@ -96,6 +108,13 @@ describe('timelineZeroSpan', () => {
 });
 
 describe('timestampZeroSpan', () => {
+  it('keeps the repeated local clock hour distinct across the offset change', () => {
+    const starts = [sec('2026-10-25T00:00Z'), sec('2026-10-25T01:00Z')];
+    expect(timestampZeroSpan('BA', starts, 'Europe/Sarajevo')).toMatchObject({
+      first: '2026-10-25T02:00:00+02:00',
+      last: '2026-10-25T02:00:00+01:00',
+    });
+  });
   it('returns undefined when empty and earliest/latest regardless of input order', () => {
     expect(timestampZeroSpan('MD', [], 'Europe/Chisinau')).toBeUndefined();
     expect(
@@ -106,6 +125,7 @@ describe('timestampZeroSpan', () => {
       ),
     ).toEqual({
       area: 'MD',
+      count: 2,
       first: '2026-12-08T00:00:00+02:00',
       last: '2026-12-08T01:00:00+02:00',
     });

@@ -188,7 +188,14 @@ function table(rows: readonly (readonly Cell[])[]): string {
 }
 
 function label([name, value]: Cell): string {
-  return `**${escapeMarkdownInline(name)}:** ${inline(value)}`;
+  // A list to replay can contain names with commas or look like a JSON array itself.
+  const asJson =
+    (name === 'remaining_units' || name.startsWith('arguments.')) &&
+    Array.isArray(value) &&
+    value.some(
+      (item) => typeof item === 'string' && (item.startsWith('[') || /[,\r\n]/.test(item)),
+    );
+  return `**${escapeMarkdownInline(name)}:** ${inline(asJson ? JSON.stringify(value) : value)}`;
 }
 
 function isObject(value: unknown): value is Fields {

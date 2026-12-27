@@ -86,6 +86,57 @@ const issue = (id: string, title: string, text = '', reported = '2026-12-19'): K
   url: `https://example.org/known-issues#${id}`,
 });
 
+describe('intraday coverage', () => {
+  const intraday = useTools(
+    {
+      series: [
+        {
+          area: eicOf('CZ'),
+          column: 'price',
+          currency: 'EUR',
+          dataset: 'prices',
+          item: 'intraday:1',
+          minutes: 15,
+          start: '2026-12-01T23:00Z',
+          values: [233.37],
+        },
+      ],
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+
+  it.each([0, 1])('excludes day-ahead-only notices with gaps_limit %i', async (limit) => {
+    intraday.setIssues([
+      ...CAPTURED_ISSUES,
+      issue('ida', 'Intra-day prices 12.1.D', '', '2026-12-02'),
+      issue('both', 'Intraday and day ahead 12.1.D', '', '2026-12-02'),
+    ]);
+    const answer = await intraday.call(getPrices, {
+      areas: ['CZ'],
+      market: 'intraday',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      gaps_limit: limit,
+    });
+    expect(idsOf(answer.data.coverage[0])).toEqual(['ida', 'both']);
+    expect(answer.text).not.toContain('9480270');
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});
+
+it('matches only the relevant market even for a hidden gap', async () => {
+  tools.setIssues([
+    issue('day', 'DAY–AHEAD Prices 12.1.D'),
+    issue('other', 'Prices 12.1.D', 'INTRA DAY'),
+    issue('both', 'Intraday and day ahead prices 12.1.D'),
+    issue('generic', 'Prices 12.1.D'),
+  ]);
+  const answer = await tools.call(getPrices, { ...call, gaps_limit: 0 });
+  expect(idsOf(answer.data.coverage[0])).toEqual(['day', 'both', 'generic']);
+  expect(answer.text).not.toContain('#other');
+  expect(missingFromText(answer)).toEqual([]);
+});
+
 it('sets an announcement beside the gap with its title, dates and link', async () => {
   tools.setIssues([
     issue('7', '[19.12.2026] Prices 12.1.D missing | `auction` *failed*'),

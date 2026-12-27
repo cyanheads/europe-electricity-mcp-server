@@ -16,6 +16,7 @@ const FILED = 'Reason|Comment|VersionPublicationTimestamp(UTC)|UpdateTime(UTC)';
 
 /** Header lines as published in 2026, with a bar for each tab. One name ends in a space in the real file too. */
 const HEADERS: Readonly<Record<DatasetId, string>> = {
+  contracted_reserves: `InstanceCode|ContractedTimePeriodStart(UTC)|ContractedTimePeriodEnd(UTC)|ProcurementDateAndTime(UTC)|${AREA}|TimeHorizon|ReserveType|TypeOfProduct|ReserveSource|Direction|ResolutionCode|ISP(UTC)|Volume[MW]|Price[Currency/MW/ISP]|Currency|PriceType|UpdateTime(UTC)`,
   prices: `InstanceCode|DateTime(UTC)|ResolutionCode|${AREA}|ContractType|Sequence|Price[Currency/MWh]|Currency|UpdateTime(UTC)`,
   load: `DateTime(UTC)|ResolutionCode|${AREA}|TotalLoad[MW]|UpdateTime(UTC)`,
   load_forecast: `DateTime(UTC)|ResolutionCode|${AREA}|TotalLoad[MW]|UpdateTime(UTC)`,

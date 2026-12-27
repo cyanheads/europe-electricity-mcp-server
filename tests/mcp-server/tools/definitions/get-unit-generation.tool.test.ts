@@ -49,6 +49,7 @@ describe('a name that fits several plants', () => {
     expect(data.ambiguous).toEqual([
       {
         input: 'Pocerady',
+        total_candidates: 2,
         candidates: [
           {
             area: 'CZ',
@@ -86,6 +87,48 @@ describe('a name that fits several plants', () => {
   });
 });
 
+describe('unit batches', () => {
+  const misses = Array.from({ length: 100 }, (_, i) => `Unknown ${i}`);
+
+  it('returns unserved names even after a batch of misses and accepts them with the same window', async () => {
+    const first = await tools.call(getUnitGeneration, {
+      plants: [...misses, ' Unknown 0 ', ' Pocerady ', 'U-EPC2'],
+      to: '2026-12-18',
+    });
+    expect(first.data.unresolved).toHaveLength(100);
+    expect(first.data.ambiguous).toEqual([]);
+    expect(first.data.remaining_units).toEqual(['Pocerady', 'U-EPC2']);
+    expect(first.text).toContain('**remaining_units:** Pocerady, U-EPC2 ·');
+    expect(first.text).toContain('U-EPC2');
+    expect(first.data.notice).toContain('remaining_units');
+    const next = await tools.call(getUnitGeneration, {
+      units: first.data.remaining_units,
+      ...first.data.window,
+      candidates_limit: 1,
+    });
+    expect(next.data.ambiguous[0].total_candidates).toBe(2);
+    expect(next.data.coverage[0].unit).toBe('U-EPC2');
+    expect(next.data).not.toHaveProperty('remaining_units');
+  });
+
+  it('keeps each remaining name intact for replay from the text', async () => {
+    const rest = ['Pocerady, 2', 'Unit [1] "A" | \\', 'U-EPC2'];
+    const { data, text } = await tools.call(getUnitGeneration, { units: [...misses, ...rest] });
+    expect(data.remaining_units).toEqual(rest);
+    const list = text.split('**remaining_units:** ')[1]?.split(' · **ambiguous:**')[0];
+    expect(JSON.parse(list?.replace(/\\(.)/g, '$1') ?? '')).toEqual(rest);
+  });
+
+  it('checks the entire list and returns a remainder only beyond 100', async () => {
+    const names = ['Pocerady', ...misses.slice(1)];
+    const call = (units: string[]) => tools.call(getUnitGeneration, { units });
+    expect((await call(names)).data).not.toHaveProperty('remaining_units');
+    expect((await call([...names, 'x'.repeat(201)])).error?.reason).toBe('invalid_arguments');
+    const rest = Array.from({ length: 900 }, (_, i) => `Other ${i}`);
+    expect((await call([...names, ...rest])).data.remaining_units).toEqual(rest);
+  });
+});
+
 describe('a name that fits 26 plants', () => {
   const letters = Array.from({ length: 26 }, (_, i) => String.fromCharCode(97 + i));
   const many = useTools(
@@ -100,8 +143,47 @@ describe('a name that fits 26 plants', () => {
 
   it('lists the first 25 and says how many there are', async () => {
     const { data } = await many.call(getUnitGeneration, { units: ['Nord'] });
+    expect(data.ambiguous[0].total_candidates).toBe(26);
     expect(data.ambiguous[0].candidates).toHaveLength(25);
     expect(data.notice).toContain('"Nord" fits 26 plants, of which ambiguous lists 25.');
+  });
+});
+
+describe('candidate limits', () => {
+  const registry = useTools(
+    {
+      units: Array.from({ length: 1001 }, (_, i) => ({
+        ...plant(`G-${i}`, 'Praha'),
+        plantName: `Nord ${i}west`,
+      })),
+    },
+    { now: '2026-12-24T05:00Z' },
+  );
+  const ask = (limit: number) =>
+    registry.call(getUnitGeneration, {
+      units: ['Nord', 'Praha'],
+      candidates_limit: limit,
+      limit: 0,
+      offset: 25,
+    });
+
+  it('counts each name even with no candidates displayed', async () => {
+    const answer = await ask(0);
+    expect(answer.data.ambiguous).toEqual([
+      { input: 'Nord', total_candidates: 1001, candidates: [] },
+      { input: 'Praha', total_candidates: 1001, candidates: [] },
+    ]);
+    expect(answer.text).toContain('1001');
+    expect(answer.data.notice).toContain('longer name');
+  });
+
+  it('clamps per name or refuses the call in strict mode', async () => {
+    const { data } = await ask(1001);
+    expect(data.notice).toContain('candidates_limit 1001 was lowered to 1000');
+    for (const entry of data.ambiguous) expect(entry.candidates).toHaveLength(1000);
+    vi.stubEnv('EUROGRID_CLAMP_LIMITS', 'false');
+    expect((await ask(1001)).error?.reason).toBe('invalid_arguments');
+    expect((await ask(-1)).error?.reason).toBe('invalid_arguments');
   });
 });
 
@@ -278,8 +360,8 @@ describe('a unit', () => {
     ]);
     const named = { unit: 'Wehr 1', code: 'U-WEHR-1' };
     expect(answer.data.rows.slice(3, 5)).toEqual([
-      { ...named, start: '2026-12-18T03:00:00+01:00', output_mw: 100 },
-      { ...named, start: '2026-12-18T04:00:00+01:00', consumption_mw: 80 },
+      { ...named, start: '2026-12-18T03:00:00+01:00', duration_minutes: 60, output_mw: 100 },
+      { ...named, start: '2026-12-18T04:00:00+01:00', duration_minutes: 60, consumption_mw: 80 },
     ]);
     expect(answer.data.rows[16]).toMatchObject({ output_mw: 0 });
     expect(missingFromText(answer)).toEqual([]);
@@ -402,7 +484,7 @@ describe('a unit', () => {
   it.each([
     ['without a name', {}],
     ['with a blank name', { units: ' ' }],
-    ['with 101 names', { units: Array.from({ length: 101 }, (_, i) => `Gross ${i + 1}`) }],
+    ['with 1001 names', { units: Array.from({ length: 1001 }, (_, i) => `Gross ${i + 1}`) }],
   ])('is not looked for %s', async (_what, args) => {
     expect((await read(args)).error?.reason).toBe('invalid_arguments');
   });
@@ -493,6 +575,7 @@ describe('a unit', () => {
       {
         start_utc: '2026-12-18 03:00:00',
         start_local: '2026-12-18T04:00:00+01:00',
+        duration_minutes: 60,
         unit: 'Wehr 1',
         code: 'U-WEHR-1',
         output_mw: null,

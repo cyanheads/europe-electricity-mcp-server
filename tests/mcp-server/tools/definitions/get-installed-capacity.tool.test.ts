@@ -122,6 +122,32 @@ const SEED: Seed = {
 
 const tools = useTools(SEED, { now: '2026-12-24T05:00Z' });
 const read = (args: Record<string, unknown> = {}) => tools.call(getInstalledCapacity, args);
+
+it.each([{ unit: '!!!' }, { unit: '<|(' }, { years: ', ,' }, { areas: ',,' }])(
+  'rejects empty filters before loading %j',
+  async (args) => {
+    expect((await read(args)).error?.reason).toBe('invalid_arguments');
+    expect(tools.loaded).toEqual([]);
+  },
+);
+
+it.each(['fuel', 'unit'])('accepts four-digit year boundaries by %s', async (by) => {
+  expect((await read({ by, years: [1000, 9999] })).error).toBeUndefined();
+});
+
+it.each(['fuel', 'unit'])('rejects invalid years before loading by %s', async (by) => {
+  for (const year of [24, 999, 10000, 202612, '2026,24,202612']) {
+    const { error, text } = await read({ by, year });
+    expect(error?.reason).toBe('invalid_arguments');
+    expect(text).toContain('years');
+    for (const invalid of String(year)
+      .split(',')
+      .filter((item) => item !== '2026')) {
+      expect(text).toContain(invalid);
+    }
+  }
+  expect(tools.loaded).toEqual([]);
+});
 const codesOf = ({ data }: { data: any }) =>
   data.rows.map((row: any) => row.unit_code ?? row.plant_code);
 
@@ -704,7 +730,7 @@ describe('published zeros (R8)', () => {
 
   it('warns when every fuel filed in a year is 0 while another published year is positive, including single-year and fuel-filtered calls', async () => {
     const note =
-      'Installed generating capacity by fuel: published 0 for SK (2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Installed generating capacity by fuel: published 0 for SK (1 year, 2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     const both = await zeroTools.call(getInstalledCapacity, {
       areas: ['Slovakia'],
       years: [2025, 2026],
@@ -743,7 +769,7 @@ describe('published zeros (R8)', () => {
       limit: 0,
     });
     const expectedGrouped =
-      'Installed generating capacity by fuel: published 0 for SK (2026), HU (2025 to 2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
+      'Installed generating capacity by fuel: published 0 for SK (1 year, 2026), HU (2 years, first 2025, last 2026). A zero here is as published and can stand for a missing value, so means, totals, lows, changes or forecast errors that include it can be wrong.';
     expect(grouped.data.notes).toContain(expectedGrouped);
     expect(grouped.text).toContain(expectedGrouped);
     expect(missingFromText(grouped)).toEqual([]);

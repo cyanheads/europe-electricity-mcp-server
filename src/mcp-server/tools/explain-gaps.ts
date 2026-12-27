@@ -44,7 +44,7 @@ export async function explainGaps(
     .toSorted((a, b) => b.reported.localeCompare(a.reported))
     .map((issue) => ({ issue, about: subjectOf(issue) }));
   return {
-    issues: coverage.map(({ area, entry, zone }) => {
+    issues: coverage.map(({ area, entry, priceMarket, zone }) => {
       const gaps = entry.gaps.flatMap(({ span, state }) =>
         state === 'missing'
           ? { ...daysOf(span, zone), ended: entry.newest !== null && entry.newest >= span.to }
@@ -55,6 +55,10 @@ export async function explainGaps(
         ({ about, issue }) =>
           number !== '' &&
           about.numbers.has(number) &&
+          (entry.dataset !== 'prices' ||
+            !priceMarket ||
+            !about.market ||
+            about.market === priceMarket) &&
           (about.countries.size === 0 || about.countries.has(area.country)) &&
           gaps.some((gap) => mayExplain(gap, about.days, issue.reported)),
       );
@@ -114,12 +118,17 @@ function subjectOf({ text, title }: KnownIssue): {
   countries: Set<string>;
   days?: IssueDays;
   numbers: Set<string>;
+  market?: AreaCoverage['priceMarket'];
 } {
-  const numbers = `${title} ${text}`.match(/\d+\.\d+\.[A-Z](?:[&_,]+[A-Z])*/g) ?? [];
+  const subject = `${title} ${text}`;
+  const numbers = subject.match(/\d+\.\d+\.[A-Z](?:[&_,]+[A-Z])*/g) ?? [];
+  const dayAhead = /\bday[\s\p{Pd}_]*ahead\b/iu.test(subject);
+  const intraday = /\bintra[\s\p{Pd}_]*day\b/iu.test(subject);
   const inTitle = countriesIn(title);
   const days = daysIn(title) ?? impactedDaysIn(text);
   return {
     numbers: new Set(numbers.map(foldNumber)),
+    market: dayAhead === intraday ? undefined : dayAhead ? 'day_ahead' : 'intraday',
     countries: inTitle.size > 0 ? inTitle : countriesIn(text),
     ...(days && { days }),
   };

@@ -22,6 +22,7 @@ import {
 } from '@/mcp-server/tools/errors.js';
 import {
   gapsLimitInput,
+  MAX_LIST,
   nameMisses,
   offsetInput,
   requiredListInput,
@@ -31,6 +32,7 @@ import {
   windowInputs,
 } from '@/mcp-server/tools/inputs.js';
 import {
+  nativeDuration,
   noticeFields,
   noticeTrailer,
   pagedFields,
@@ -80,7 +82,15 @@ import type { UnitIndex } from '@/services/units/registry.js';
 const DAY = 86_400;
 const MAX_DAYS = 92;
 const DEFAULT_DAYS = 7;
-const MAX_CANDIDATES = 25;
+const MAX_CANDIDATES = 1000;
+const CANDIDATES = countLimit({
+  default: 25,
+  cap: MAX_CANDIDATES,
+  name: 'candidates_limit',
+  noun: 'plants per ambiguous name',
+  describe: (past) =>
+    `Plants to list per ambiguous name. Default 25; ${past}. 0 returns counts only.`,
+});
 const LIMIT = countLimit({ default: 100, cap: 8000 });
 const DATASET = 'unit_generation';
 const SERIES = { dataset: DATASET, columns: ['output', 'consumption'] } as const;
@@ -90,6 +100,7 @@ const rowSchema = z
     unit: z.string().describe('Unit name.'),
     code: z.string().describe('EIC code of the unit.'),
     start: z.string().describe('Start of the row, local time.'),
+    duration_minutes: nativeDuration,
     output_mw: z
       .number()
       .optional()
@@ -171,6 +182,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
       maxDays: MAX_DAYS,
     }),
     resolution: resolutionInput(),
+    candidates_limit: CANDIDATES.schema,
     limit: LIMIT.schema,
     offset: offsetInput,
     gaps_limit: gapsLimitInput,
@@ -183,11 +195,16 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     summary: z
       .array(summarySchema)
       .describe('Figures over published intervals, one entry per unit with a value.'),
+    remaining_units: z
+      .array(z.string())
+      .optional()
+      .describe('Unserved names. Pass as units with the returned window for the next batch.'),
     ambiguous: z
       .array(
         z
           .object({
             input: z.string().describe('The name as given.'),
+            total_candidates: z.number().int().describe('Distinct plants before candidates_limit.'),
             candidates: z
               .array(
                 z
@@ -200,7 +217,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
                   })
                   .describe('One plant.'),
               )
-              .describe('Plants it fits.'),
+              .describe('Plants it fits, up to candidates_limit.'),
           })
           .describe('One name.'),
       )
@@ -214,7 +231,7 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     {
       reason: 'unit_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No name or code matched.',
+      when: 'No name or code matched and no names remain to try.',
       recovery:
         'Call eurogrid_get_installed_capacity with by "unit" and part of the name as unit, then pass a returned unit_code.',
     },
@@ -227,18 +244,21 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
   async handler(input, ctx) {
     checkStaging(input.stage);
     const { limit, notice: lowered } = LIMIT.apply(input.limit);
+    const candidates = CANDIDATES.apply(input.candidates_limit);
+    const served = input.units.slice(0, MAX_LIST);
+    const remaining = input.units.slice(MAX_LIST);
     const now = getServices().now();
     const registry = await withFiles(
       ctx,
       [{ dataset: 'units', period: 'all' }],
       async (ensured) => ({
         ensured,
-        ...(await namedUnits(input.units, getServices().units(), ctx.signal)),
+        ...(await namedUnits(served, getServices().units(), candidates.limit, ctx.signal)),
       }),
     );
     const { ambiguous, units: named, unresolved } = registry;
     const isLoaded = registry.ensured.ready.length > 0;
-    if (isLoaded && named.length === 0 && ambiguous.length === 0) {
+    if (isLoaded && named.length === 0 && ambiguous.length === 0 && remaining.length === 0) {
       throw ctx.fail('unit_not_found', `No plant or unit is called ${nameMisses(unresolved)}.`, {
         unresolved,
       });
@@ -317,19 +337,34 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
     const page = await pageOfSources(rows, input.offset, limit, ctx.signal);
     const { notice: unstaged, ...staged } = await stageWindow(ctx, {
       tool: 'eurogrid_get_unit_generation',
-      input,
+      input: { ...input, units: served },
       envelope,
       sources: input.stage ? sourcesAt('native') : [],
-      columns: { unit: 'VARCHAR', code: 'VARCHAR', output_mw: 'DOUBLE', consumption_mw: 'DOUBLE' },
+      columns: {
+        duration_minutes: 'INTEGER',
+        unit: 'VARCHAR',
+        code: 'VARCHAR',
+        output_mw: 'DOUBLE',
+        consumption_mw: 'DOUBLE',
+      },
     });
     notify(
       ctx,
       loadingNotice(envelope),
       lowered,
-      ...ambiguous.map(
-        ({ candidates, input: name, plants }) =>
-          `"${name}" fits ${plants} plants${plants > candidates.length ? `, of which ambiguous lists ${candidates.length}` : ''}. Pass the code of the one you mean.`,
-      ),
+      candidates.notice,
+      remaining.length > 0
+        ? `Rows, summary, coverage and any staged table cover only the first ${MAX_LIST} names. Pass remaining_units as units with the returned window for the next batch.`
+        : undefined,
+      ...ambiguous.map(({ candidates: listed, input: name, total_candidates: total }) => {
+        if (total === listed.length)
+          return `"${name}" fits ${total} plants. Pass the code of the one you mean.`;
+        const hint =
+          total > MAX_CANDIDATES
+            ? 'Use a longer name to narrow the list.'
+            : `Pass candidates_limit ${total} to list them all.`;
+        return `"${name}" fits ${total} plants, of which ambiguous lists ${listed.length}. ${hint} Pass the code of the one you mean.`;
+      }),
       pageNotice(page, input.offset, envelope.window),
       gapsNotice(envelope),
       unstaged,
@@ -338,7 +373,8 @@ export const getUnitGeneration = tool('eurogrid_get_unit_generation', {
       ...envelope,
       coverage: envelope.coverage.map(({ area: unit, ...entry }) => ({ unit, ...entry })),
       summary: units.flatMap((unit) => summaryOf(unit) ?? []),
-      ambiguous: ambiguous.map(({ candidates, input: name }) => ({ input: name, candidates })),
+      ...(remaining.length > 0 && { remaining_units: remaining }),
+      ambiguous,
       ...page,
       ...staged,
     };
@@ -361,7 +397,7 @@ interface Names {
     candidates: { area: string; code: string; fuel: string; location?: string; name: string }[];
     input: string;
     /** How many plants the name fits; `candidates` lists the first of them. */
-    plants: number;
+    total_candidates: number;
   }[];
   units: NamedUnit[];
   unresolved: { closest: string[]; input: string }[];
@@ -371,6 +407,7 @@ interface Names {
 async function namedUnits(
   inputs: readonly string[],
   index: UnitIndex,
+  candidatesLimit: number,
   signal: AbortSignal,
 ): Promise<Names> {
   const units = new Map<string, NamedUnit>();
@@ -386,8 +423,8 @@ async function namedUnits(
       const plants = plantsOf(match.units);
       names.ambiguous.push({
         input,
-        plants: plants.length,
-        candidates: plants.slice(0, MAX_CANDIDATES).map((record) => ({
+        total_candidates: plants.length,
+        candidates: plants.slice(0, candidatesLimit).map((record) => ({
           name: record.plantName ?? nameOf(record),
           code: record.plantCode ?? record.unitCode,
           area: areaOf(record)?.code ?? 'unknown',
@@ -627,7 +664,11 @@ function rowsOf(unit: UnitOutput, to: Resolution): RowSource<Row> {
       row: (i) =>
         rowAt(
           start[i] ?? 0,
-          reported({ output_mw: output.value[i], consumption_mw: drawn.value[i] }),
+          reported({
+            duration_minutes: output.minutes[i],
+            output_mw: output.value[i],
+            consumption_mw: drawn.value[i],
+          }),
         ),
     };
   }

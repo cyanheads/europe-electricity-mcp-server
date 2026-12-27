@@ -19,7 +19,7 @@ import type { AreaRecord, AreaType, DatasetId, Eic } from '@/services/types.js';
 import { CURATED_AREAS, type CuratedArea, OPENED_BORDERS, SHARED_NAMES } from './areas.curated.js';
 
 const OUTPUT = 'src/data/areas.generated.ts';
-const AREA_TYPES: readonly AreaType[] = ['BZN', 'CTA', 'CTY'];
+const AREA_TYPES: readonly AreaType[] = ['BZN', 'CTA', 'CTY', 'SCA'];
 const DATASET_IDS = Object.keys(DATASETS) as DatasetId[];
 
 /** What the files say about one area. */
@@ -131,6 +131,8 @@ function readerFor(
   return ([out = '', outCode = '', outType = '', into = '', intoCode = '', intoType = '']) => {
     const outTypes = typesOf(outType);
     const intoTypes = typesOf(intoType);
+    // A BZA-only endpoint groups several borders (PLC). Offers attach only to exact area pairs.
+    if (dataset === 'offered_capacity' && (outType === 'BZA' || intoType === 'BZA')) return;
     record(scan, dataset, out, outCode, outTypes);
     record(scan, dataset, into, intoCode, intoTypes);
     const isBorderFile = dataset === 'flows' || dataset === 'schedules';
@@ -154,24 +156,31 @@ async function scanDirectory(directory: string): Promise<Scan> {
   return scan;
 }
 
-/** Curated entry for a code: the country where two areas share it. */
+/** Lookups within the curated table always use the unique output code. */
 function byCode(code: string): CuratedArea | undefined {
-  const matches = CURATED_AREAS.filter((area) => area.code === code);
-  return matches.find((area) => !area.parent) ?? matches[0];
+  return CURATED_AREAS.find((area) => area.code === code);
 }
 
 function findProblems(scan: Scan): string[] {
   const problems: string[] = [];
   const curated = new Map(CURATED_AREAS.map((area) => [area.eic, area]));
   if (curated.size !== CURATED_AREAS.length) problems.push('Two curated entries have one EIC.');
+  if (new Set(CURATED_AREAS.map(({ code }) => code)).size !== curated.size) {
+    problems.push('Two curated entries have one output code.');
+  }
 
   for (const [eic, seen] of scan.areas) {
     const area = curated.get(eic);
     const codes = [...seen.codes].join(', ');
     if (!area) {
       problems.push(`${eic} (${codes}; ${[...seen.types].join('/')}) has no curated entry.`);
-    } else if (seen.codes.size > 1 || (seen.codes.size === 1 && !seen.codes.has(area.code))) {
-      problems.push(`${eic} is ${area.code} in the curated table and ${codes} in the files.`);
+    } else if (
+      seen.codes.size > 1 ||
+      (seen.codes.size === 1 && !seen.codes.has(area.mapCode ?? area.code))
+    ) {
+      problems.push(
+        `${eic} is ${area.mapCode ?? area.code} in the curated table and ${codes} in the files.`,
+      );
     }
   }
 

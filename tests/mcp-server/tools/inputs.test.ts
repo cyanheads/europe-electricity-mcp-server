@@ -15,6 +15,7 @@ import {
   choicesInput,
   flagInput,
   gapsLimitInput,
+  INPUT_OPTIONS,
   integersInput,
   listInput,
   numberInput,
@@ -38,6 +39,7 @@ function echo(
 ): (args: Record<string, unknown>) => Promise<{ error?: any; seen?: any }> {
   const definition = tool('echo_input', {
     description: 'Returns its arguments.',
+    annotations: { readOnlyHint: true },
     input,
     inputAliases,
     output: z.object({ seen: z.string().describe('The arguments, as JSON.') }),
@@ -45,7 +47,9 @@ function echo(
     format: ({ seen }) => [{ type: 'text', text: seen }],
   });
   return async (args) => {
-    const { isError, structuredContent } = await runToolContract(definition, args);
+    const { isError, structuredContent } = await runToolContract(definition, args, {
+      input: INPUT_OPTIONS,
+    });
     const answer = structuredContent as any;
     return isError ? { error: answer.error } : { seen: JSON.parse(answer.seen) };
   };
@@ -141,6 +145,10 @@ describe('a switch', () => {
 });
 
 describe('a text', () => {
+  it('does not drop a blank filter that the field itself refuses', async () => {
+    expect(await send(z.string().min(1).optional(), '')).toBe(REFUSED);
+  });
+
   it('is trimmed, and blank means left out', async () => {
     const field = textInput('A text.');
     expect(await send(field, ' river  water ')).toBe('river  water');
@@ -251,7 +259,7 @@ describe('a list', () => {
     ['', undefined],
     [[], undefined],
     [[''], undefined],
-    [' , ', undefined],
+    [' , ', REFUSED],
     [[1], ['1']],
     [{ name: 'NO2' }, REFUSED],
   ])('sent as %j is read as %j', async (sent, read) => {
@@ -268,12 +276,20 @@ describe('a list', () => {
         'At least one name is needed.',
       );
     }
-    const many = Array.from({ length: 101 }, (_, i) => `n${i}`);
-    for (const field of [requiredListInput('Names.'), listInput('Names.')]) {
-      expect(await messageOf(field, many)).toContain(
-        'At most 100 in one call. Split the list into several calls.',
-      );
-    }
+    const many = Array.from({ length: 1001 }, (_, i) => `n${i}`);
+    expect(await messageOf(listInput('Names.'), many)).toContain(
+      'At most 100 in one call. Split the list into several calls.',
+    );
+    expect(await messageOf(requiredListInput('Names.'), many)).toContain('At most 1000');
+  });
+
+  it('counts distinct trimmed items before enforcing each limit', async () => {
+    const repeated = Array(101).fill(' NO2 ');
+    expect(await send(areasInput('Areas.'), [...repeated, 'NO2', 'no2'])).toEqual(['NO2', 'no2']);
+    expect(await send(integersInput('Years.'), Array(101).fill(2026))).toEqual([2026]);
+    const choices = choicesInput(['actuals', 'outages'], 'Include.');
+    expect(await send(choices, 'actuals,actuals,outages')).toEqual(['actuals', 'outages']);
+    expect(await send(choices, ', ,')).toBe(REFUSED);
   });
 
   it('holds at most 100 names', async () => {
@@ -281,7 +297,7 @@ describe('a list', () => {
     expect(await send(listInput('Names.'), names.slice(1))).toHaveLength(100);
     expect(await send(listInput('Names.'), names)).toBe(REFUSED);
     expect(await send(listInput('Names.'), names.join())).toBe(REFUSED);
-    expect(await send(requiredListInput('Names.'), names)).toBe(REFUSED);
+    expect(await send(requiredListInput('Names.'), names)).toEqual(names);
     expect(
       await send(
         integersInput('Years.'),

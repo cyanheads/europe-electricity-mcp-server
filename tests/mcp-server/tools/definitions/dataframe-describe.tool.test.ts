@@ -73,6 +73,7 @@ describe('a staged table', () => {
         columns: [
           { name: 'start_utc', type: 'TIMESTAMP' },
           { name: 'start_local', type: 'VARCHAR' },
+          { name: 'duration_minutes', type: 'INTEGER' },
           { name: 'unit', type: 'VARCHAR' },
           { name: 'code', type: 'VARCHAR' },
           { name: 'output_mw', type: 'DOUBLE' },
@@ -84,7 +85,21 @@ describe('a staged table', () => {
     expect(Date.parse(expires_at) - Date.parse(created_at)).toBeLessThanOrEqual(24 * 3_600_000);
     // Under a heading of its own, with its columns in a table.
     expect(answer.text).toMatch(/^### table: df/m);
+    expect(answer.text).toContain('**arguments.units:** Anna ·');
     expect(missingFromText(answer)).toEqual([]);
+  });
+
+  it('preserves a comma inside a name in the arguments for replay', async () => {
+    const units = ['Anna', 'Anna, 1'];
+    const { data } = await tools.call(getUnitGeneration, {
+      units,
+      from: '2026-12-18',
+      to: '2026-12-18',
+      stage: true,
+    });
+    const answer = await describeTables({ table: data.staged.table });
+    expect(answer.data.tables[0].arguments.units).toEqual(units);
+    expect(answer.text).toContain('**arguments.units:** \\["Anna","Anna, 1"\\]');
   });
 
   it('is found by its name in any case', async () => {
