@@ -3,6 +3,8 @@
  * @module tests/mcp-server/tools/definitions/dataframe-query.tool.test
  */
 
+import { DuckdbProvider } from '@cyanheads/mcp-ts-core/canvas';
+import { databaseError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dataframeDescribe } from '@/mcp-server/tools/definitions/dataframe-describe.tool.js';
 import { dataframeQuery } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
@@ -210,6 +212,47 @@ describe('a query', () => {
     expect(answer.text).toContain('null');
   });
 
+  it('preserves SQL literals, aliases and the source of a registered result', async () => {
+    const sql =
+      "SELECT 'df_abcde_123ab' AS label, 'df_abcde_123ab' = concat('df_', 'abcde_123ab') AS same, $$df_abCd1_Nlbe2$$ AS \"df_mixed_00001\"; -- df_aBcde_123ab";
+    const table = 'df_LaBel_00001';
+    for (const options of [{}, { register_as: table }]) {
+      const answer = await query(sql, options);
+      expect(answer.data.rows).toEqual([
+        { label: 'df_abcde_123ab', same: true, df_mixed_00001: 'df_abCd1_Nlbe2' },
+      ]);
+      expect(missingFromText(answer)).toEqual([]);
+    }
+    const described = await tools.call(dataframeDescribe, { table });
+    expect(described.data.tables[0].arguments).toEqual({ sql });
+    expect(described.text).toContain('df_abCd1_Nlbe2');
+  });
+
+  it.each([
+    ['struct_pack(price := 71.35) AS peak, 60.10 AS "peak.price"', '| {"price":"71.35"} | 60.10 |'],
+    ['60.10 AS "peak.price", struct_pack(price := 71.35) AS peak', '| 60.10 | {"price":"71.35"} |'],
+  ])('keeps both prices in %s', async (fields, cells) => {
+    const answer = await query(`SELECT ${fields}, ['BE, NL','FR'] AS markets`);
+    expect(answer.data.rows).toEqual([
+      { peak: { price: '71.35' }, 'peak.price': '60.10', markets: ['BE, NL', 'FR'] },
+    ]);
+    expect(answer.text.replaceAll('\\', '')).toContain(`${cells} ["BE, NL","FR"] |`);
+  });
+
+  it('renders nested SQL cells beside their row, even for repeated keys', async () => {
+    const answer = await query(
+      "SELECT 'NL' AS area, [struct_pack(id := i::INTEGER, v := ['x|y', NULL, chr(10)])] AS a FROM range(2) t(i) ORDER BY i",
+    );
+    expect(answer.data.rows).toEqual(
+      [0, 1].map((id) => ({ area: 'NL', a: [{ id, v: ['x|y', null, '\n'] }] })),
+    );
+    expect(answer.text).toContain('x\\|y');
+    const rendered = answer.text.replace(/\\([\\[\]|])/g, '$1');
+    expect(rendered).toContain(
+      '| NL | [{"id":0,"v":["x|y",null,"\\n"]}] |\n| NL | [{"id":1,"v":["x|y",null,"\\n"]}] |',
+    );
+  });
+
   it('writes out lists that hold nothing', async () => {
     const answer = await query(
       `SELECT 1 AS n, []::INTEGER[] AS list, {'a': []::INTEGER[], 'b': 2} AS struct,
@@ -219,9 +262,8 @@ describe('a query', () => {
       { n: 1, list: [], struct: { a: [], b: 2 }, structs: [{ c: [] }], lists: [[], [3]] },
     ]);
     const rendered = answer.text.replaceAll('\\', '');
-    expect(rendered).toContain('| n | list | struct.a | struct.b | lists |');
-    expect(rendered).toContain('| 1 | [] | [] | 2 | [], 3 |');
-    expect(rendered).toContain('### rows.structs\n\n| n | c |\n| --- | --- |\n| 1 | [] |');
+    expect(rendered).toContain('| n | list | struct | structs | lists |');
+    expect(rendered).toContain('| 1 | [] | {"a":[],"b":2} | [{"c":[]}] | [[],[3]] |');
   });
 
   it('names a second column of the same name as its rows do', async () => {
@@ -244,6 +286,20 @@ describe('a query', () => {
   });
 
   describe('with a limit', () => {
+    it('reports an empty page past the last ordered row, including a registered preview', async () => {
+      const sql = 'SELECT i FROM range(3) t(i) ORDER BY i LIMIT 2 OFFSET 3';
+      for (const options of [{}, { register_as: 'df_EMPTY_00001' }]) {
+        const answer = await query(sql, { limit: 0, ...options });
+        expect(answer.data).toMatchObject({
+          columns: ['i'],
+          rows: [],
+          row_count: 0,
+          truncated: false,
+        });
+        expect(answer.text).toContain('none on this page');
+      }
+    });
+
     it.each([
       [6, 6, true],
       [7, 7, false],
@@ -317,6 +373,7 @@ describe('a query', () => {
       expect(over.error?.reason).toBe('result_too_large');
       expect(over.error?.message).toContain('2,000,000');
       expect(over.error?.hint).toContain('at most 2,000,000 rows, 1,000 columns and 1 GB');
+      expect(over.text).toContain('at most 2,000,000 rows, 1,000 columns and 1 GB');
       const gone = await query('SELECT 1 FROM df_BIG00_00001');
       expect(gone.error?.reason).toBe('missing_table');
       const full = await query('SELECT * FROM range(2000000)', {
@@ -325,6 +382,21 @@ describe('a query', () => {
       });
       expect(full.data).toMatchObject({ row_count: 2_000_000, rows: [{ range: '0' }] });
     });
+
+    it.each([{}, { register_as: 'df_LIMIT_00001' }])(
+      'reports the same recovery for an engine memory failure with %j',
+      async (options) => {
+        vi.spyOn(DuckdbProvider.prototype, 'query').mockRejectedValueOnce(
+          databaseError('Failed to append: could not allocate block', {
+            reason: 'query_out_of_memory',
+          }),
+        );
+        const answer = await query('SELECT 1', options);
+        expect(answer.error?.reason).toBe('result_too_large');
+        expect(answer.error?.hint).toContain('Filter or aggregate in SQL');
+        expect(answer.text).toContain('Filter or aggregate in SQL');
+      },
+    );
 
     it('when it runs into the time limit of 30 seconds', async () => {
       const limit = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
@@ -350,12 +422,12 @@ describe('a query', () => {
     expect(data.rows).toEqual([{ n: 1 }]);
   });
 
-  it('that returns too much says what to do instead', async () => {
-    const { error, text } = await query("SELECT repeat('a', 1000000) AS x FROM range(60)");
-    expect(error?.reason).toBe('result_too_large');
-    expect(error?.message).toContain('50 MB');
-    expect(error?.hint).toContain('fewer rows or columns');
-    expect(text).toContain('fewer rows or columns');
+  it('returns a page over 50 MB on both surfaces', async () => {
+    const answer = await query("SELECT repeat('a', 1000000) AS x FROM range(60)");
+    expect(answer.error).toBeUndefined();
+    expect(answer.data.row_count).toBe(60);
+    expect(answer.data.rows[59].x).toHaveLength(1_000_000);
+    expect(answer.text.split(`| ${'a'.repeat(1_000_000)} |`)).toHaveLength(61);
   });
 
   it('counts a blank name as none', async () => {

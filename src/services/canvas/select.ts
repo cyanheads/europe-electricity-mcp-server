@@ -1,91 +1,85 @@
 /**
- * @fileoverview Runs a caller's SELECT on the canvas, up to a size measured in the engine, and words what goes wrong in terms
- * of the tools and of the tables that the SQL names.
+ * @fileoverview Pages a SELECT or limits the size of a stored table in DuckDB. Reports errors in terms of the caller's SQL.
  * @module services/canvas/select
  */
 
-import type { CanvasInstance, QueryOptions, QueryResult } from '@cyanheads/mcp-ts-core/canvas';
+import {
+  type CanvasInstance,
+  DUCKDB_ERROR_REASONS,
+  type QueryOptions,
+  type QueryResult,
+} from '@cyanheads/mcp-ts-core/canvas';
 import { McpError, notFound, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
 
-/** What a table on the canvas can be called: `df_7K2QX_M04TB`. Read in any case. */
+/** A table input starts with `df_`. Inside SQL the prefix too can have either case. */
 export const TABLE_NAME = /^df_[A-Za-z0-9]{5}_[A-Za-z0-9]{5}$/;
 const TABLE_NAMES_IN_TEXT = /\bdf_[a-z0-9]{5}_[a-z0-9]{5}\b/gi;
 
 /** Capitals and digits, for names made at random. */
 export const NAME_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
-/** The most that a SELECT may give, and what is said past it. */
-export interface Size {
-  bytes: number;
-  message: string;
-  /** SQL for the size of one row. */
-  rowBytes: string;
-}
-
-/** A row as `{'area': NO2, 'price': 57.15}`. JSON repeats the names in each row, too. */
-const NAMED_ROW = 'struct_pack(*COLUMNS(*))::VARCHAR';
-
-const countIn = (row: string, sign: string) =>
-  `(strlen(${row}) - strlen(replace(${row}, '${sign}', '')))`;
-
-/**
- * Rows for the caller. A value counts as its text, with the name of its column, and 16 bytes, and a record as 128 more, for
- * the object it becomes. Commas and braces tell how many there are, so that what is in lists counts as well.
- */
-export const ANSWER_SIZE: Size = {
-  bytes: 50e6,
-  message: 'The answer has more than 50 MB of values, so none of it is returned.',
-  rowBytes: `strlen(${NAMED_ROW}) + 16 * (1 + ${countIn(NAMED_ROW, ',')}) + 128 * ${countIn(NAMED_ROW, '{')}`,
-};
-
-/** SQL for the size of a table's row. A value counts as its text and the 16 bytes that its place takes in the engine. */
+/** SQL for the size of a table's row, including the 16 bytes for each place in the engine. */
 export const TABLE_ROW_BYTES =
   'strlen(row(*COLUMNS(*))::VARCHAR) + 16 * len(struct_keys(struct_pack(*COLUMNS(*))))';
 
-/** Rows that become a table. */
-export const TABLE_SIZE: Size = {
-  bytes: 1e9,
-  message: 'The result has more than 1 GB of values, the most one table holds, so it was not kept.',
-  rowBytes: TABLE_ROW_BYTES,
-};
-
-/** What the engine says of a result past its size. */
+/** The size limit applies only to stored tables. */
+export const TABLE_BYTES = 1e9;
 const OVER_SIZE = 'eurogrid: over size';
 
-/** How the calls to the canvas go. The canvas renews the tables it finds in the SQL by their exact names. */
-export type SelectOptions = Omit<QueryOptions, 'denySystemCatalogs' | 'signal'> & {
-  signal: AbortSignal;
-};
+type Selection = { limit: number; signal: AbortSignal } & (
+  | { registerAs: string; ttlMs: number }
+  | { registerAs?: never }
+);
 
-/**
- * Runs one SELECT for its first `rows` rows, once. It fails as `result_too_large` as soon as those pass `size`, so that no more
- * than that is ever read into this process or kept. Other failures are worded for the SQL as it was written.
- */
+/** DuckDB runs the caller's SQL once. The canvas gates the wrapper and every nested query() literal. */
 export async function select(
   instance: CanvasInstance,
   sql: string,
-  { rows, size, ...options }: SelectOptions & { rows: number; size: Size },
+  options: Selection,
 ): Promise<QueryResult> {
-  const guarded = { ...options, denySystemCatalogs: true };
-  await refusePlans(instance, sql, options.signal);
+  const { limit, signal } = options;
+  const guarded = { denySystemCatalogs: true, signal };
+  // CanvasRegistry matches exact names in the SQL text. Supply those spellings outside the caller's statement.
+  const names = new Set(tableNamesIn(sql));
+  const renew = names.size ? `\n-- ${[...names].join(' ')}` : '';
+  const source = `FROM query('${sql.replaceAll("'", "''")}') LIMIT ${limit + 1}`;
   try {
-    return await instance.query(upTo(sql, rows, size), guarded);
+    if (options.registerAs) {
+      return await instance.query(`${forStorage(source)}${renew}`, {
+        ...guarded,
+        registerAs: options.registerAs,
+        ttlMs: options.ttlMs,
+        preview: 0,
+      });
+    }
+    // The provider converts the lookahead row before discarding it. Only its existence matters, even at limit 0.
+    const page = `SELECT CASE WHEN row_number() OVER () <= ${limit} THEN COLUMNS(*) END AS "\\0" FROM (${source})`;
+    return await instance.query(`${page}${renew}`, {
+      ...guarded,
+      preview: limit,
+      rowLimit: Math.max(1, limit),
+    });
   } catch (error) {
-    if (options.signal.aborted || !(error instanceof McpError)) throw error;
-    if (error.message.includes(OVER_SIZE)) throw tooLarge(size.message);
+    if (
+      signal.aborted ||
+      !(error instanceof McpError) ||
+      error.data?.reason === DUCKDB_ERROR_REASONS.queryOutOfMemory
+    )
+      throw error;
+    if (options.registerAs && error.message.includes(OVER_SIZE)) {
+      throw tooLarge(
+        'The result has more than 1 GB of values, the most one table holds, so it was not kept.',
+      );
+    }
     throw (await refusalOf(instance, sql, guarded)) ?? error;
   }
 }
 
-/**
- * The SQL with a running total of its rows' sizes. The total needs one row after the other, which also keeps their order. As the
- * text of `query()`, the caller's SQL needs no reading here for its quotes, comments and brackets.
- */
-function upTo(sql: string, rows: number, { bytes, rowBytes }: Size): string {
-  // No column of the result can have this name.
+/** Stop storing rows as soon as their cumulative size exceeds the table limit. */
+function forStorage(source: string): string {
   const total = `bytes_${idGenerator.generateRandomString(10, NAME_CHARACTERS)}`;
-  return `SELECT * EXCLUDE (${total}) FROM (SELECT *, sum(${rowBytes}) OVER (ROWS UNBOUNDED PRECEDING) AS ${total} FROM (FROM query(${quoted(sql)}) LIMIT ${rows})) WHERE CASE WHEN ${total} > ${bytes} THEN error('${OVER_SIZE}') ELSE true END`;
+  return `SELECT * EXCLUDE (${total}) FROM (SELECT *, sum(${TABLE_ROW_BYTES}) OVER (ROWS UNBOUNDED PRECEDING) AS ${total} FROM (${source})) WHERE CASE WHEN ${total} > ${TABLE_BYTES} THEN error('${OVER_SIZE}') ELSE true END`;
 }
 
 /**
@@ -105,33 +99,6 @@ async function refusalOf(
   return;
 }
 
-/** What `json_serialize_plan` can be called through: its name, or the text of `query()`, which can spell it with escapes. */
-const MAY_CALL_PLAN = /json_serialize_plan|\bquery\b/i;
-
-/** Refuses `json_serialize_plan`, going by the engine's own parse of the SQL and of the texts in it. */
-async function refusePlans(
-  instance: CanvasInstance,
-  sql: string,
-  signal: AbortSignal,
-): Promise<void> {
-  if (!MAY_CALL_PLAN.test(sql)) return;
-  const { rows } = await instance.query(`SELECT json_serialize_sql(${quoted(sql)}) AS tree`, {
-    signal,
-  });
-  const texts: string[] = [];
-  JSON.parse(String(rows[0]?.tree), (key, value: unknown) => {
-    if (typeof value !== 'string') return value;
-    if (key === 'function_name' && value === 'json_serialize_plan') {
-      throw validationError('The SQL calls json_serialize_plan, which is not available.', {
-        reason: 'denied_function',
-      });
-    }
-    if (key === 'text' && MAY_CALL_PLAN.test(value)) texts.push(value);
-    return value;
-  });
-  for (const text of texts) await refusePlans(instance, text, signal);
-}
-
 /**
  * An error of the canvas in terms of the tools. `named` is the text that the caller sent: an error names no table that isn't in
  * it, since the name of a table is what gives access to it.
@@ -149,7 +116,7 @@ export function inTerms(error: unknown, named: string): unknown {
       { cause: error, literals: [table] },
     );
   }
-  if (error.message.startsWith('Out of Memory Error')) {
+  if (reason === DUCKDB_ERROR_REASONS.queryOutOfMemory) {
     return tooLarge('The query, or its result, needs more memory than there is for one.');
   }
   const own = new Set(tableNamesIn(named));
@@ -181,16 +148,9 @@ export function tooLarge(message: string): McpError {
 
 /** The spelling a table is kept under. SQL ignores case, but the canvas looks names up as they are written. */
 export function canonicalName(name: string): string {
-  return TABLE_NAME.test(name) ? `df${name.slice(2).toUpperCase()}` : name;
-}
-
-/** SQL with its tables in the spelling they are kept under. */
-export function withCanonicalNames(sql: string): string {
-  return sql.replace(TABLE_NAMES_IN_TEXT, canonicalName);
+  return TABLE_NAME.test(name.toLowerCase()) ? `df${name.slice(2).toUpperCase()}` : name;
 }
 
 function tableNamesIn(text: string): string[] {
   return (text.match(TABLE_NAMES_IN_TEXT) ?? []).map(canonicalName);
 }
-
-const quoted = (text: string): string => `'${text.replaceAll("'", "''")}'`;

@@ -28,7 +28,7 @@ export const dataframeQuery = withCanvas(
         .min(1)
         .max(20_000, 'At most 20,000 characters.')
         .describe(
-          'The SELECT. start_utc and, in an outage table, end_utc are TIMESTAMPs in UTC; start_local is text with the offset, so left(start_local, 10) is the local date and substr(start_local, 12, 2) the local hour. A value that was not published is NULL. Rows are intervals, except in an outage table, where each is a notice. Join interval tables of the same resolution on start_utc and the key columns both have (area, counterpart or code, and fuel or auction): eurogrid_dataframe_describe lists them.',
+          'The SELECT. start_utc and outage end_utc are UTC TIMESTAMPs. start_local includes the offset, so left(start_local, 10) gives the local date and substr(start_local, 12, 2) the local hour. Unpublished values are NULL. Interval rows give duration_minutes clipped to the window. Use weighted_avg(price, duration_minutes) for a mean over non-NULL prices and sum(load_mw * duration_minutes / 60) for MWh. Sum system_volume_mwh directly. Longer load forecasts give end_local and each outage row is a notice. Join aligned intervals on start_utc, duration_minutes and shared keys (area, counterpart or code, and fuel or auction) listed by eurogrid_dataframe_describe.',
         ),
       register_as: tableInput(
         'Keep the result as a new table under this name, of the form df_XXXXX_XXXXX with letters or digits for X.',
@@ -133,9 +133,9 @@ export const dataframeQuery = withCanvas(
         reason: 'result_too_large',
         code: JsonRpcErrorCode.ValidationError,
         thrownBy: 'service',
-        when: 'The rows to return are over 50 MB, the result for register_as is more than one table holds, or the query needs too much memory.',
+        when: 'The result for register_as is more than one table holds, or the query needs too much memory.',
         recovery:
-          'Return fewer rows or columns, aggregate, or shorten lists and texts. With register_as a table takes at most 2,000,000 rows, 1,000 columns and 1 GB, and a smaller limit returns fewer of its rows.',
+          'Filter or aggregate in SQL, or select fewer columns. With register_as a table takes at most 2,000,000 rows, 1,000 columns and 1 GB. The tool limit changes only the preview.',
       },
     ],
 
@@ -157,17 +157,17 @@ export const dataframeQuery = withCanvas(
         ...(registered && { registered_as: registered.table, expires_at: registered.expires_at }),
       };
     },
-    format: (result) =>
-      formatAnswer({ ...result, rows: result.rows.map((row) => withEmptyLists(row) as object) }),
+    format: (result) => formatAnswer({ ...result, rows: result.rows.map(displayRow) }),
   }),
 );
 
-/** `formatAnswer()` leaves out a list without entries. In a row of SQL it is a value like any other, so it is written `[]`. */
-function withEmptyLists(value: unknown): unknown {
-  if (Array.isArray(value)) return value.length > 0 ? value.map(withEmptyLists) : '[]';
-  if (typeof value !== 'object' || value === null) return value;
+/** A SQL cell belongs to one column. Flattening a STRUCT could overwrite a column whose name contains a dot. */
+function displayRow(row: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(value).map(([name, inner]) => [name, withEmptyLists(inner)]),
+    Object.entries(row).map(([name, value]) => [
+      name,
+      value !== null && typeof value === 'object' ? JSON.stringify(value) : value,
+    ]),
   );
 }
 

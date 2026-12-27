@@ -383,6 +383,24 @@ describe('a table', () => {
     ]);
   });
 
+  it.each(['df_query_00001', '"Df_QuErY_00001"', 'DF_QUERY_00001'])(
+    'renews %s on reads and registration',
+    async (name) => {
+      await openEmpty();
+      await fill('df_QUERY_00001', 2);
+      vi.setSystemTime(START + HOUR_MS);
+      await bridge.query(ctx, { limit: 0, sql: `FROM ${name}; -- done` });
+      expect(await bridge.describe(ctx, 'df_QUERY_00001')).toMatchObject([{ expires_at: iso(25) }]);
+      vi.setSystemTime(START + 2 * HOUR_MS);
+      await bridge.query(ctx, {
+        limit: 1,
+        sql: `FROM ${name} /* ok */;`,
+        registerAs: 'df_OTHER_00001',
+      });
+      expect(await bridge.describe(ctx, 'df_QUERY_00001')).toMatchObject([{ expires_at: iso(26) }]);
+    },
+  );
+
   it('is unknown, like all the others, once the canvas has gone unused for longer', async () => {
     const { staged } = await bridge.stage(ctx, job([1]));
     vi.setSystemTime(START + 25 * HOUR_MS);
@@ -462,6 +480,7 @@ describe('the tables', () => {
   it.each([
     ['df_7K2QX_M04TB', true],
     ['df_7k2qx_m04tb', true],
+    ['DF_7K2QX_M04TB', false],
     ['df_7K2QX_M04T', false],
     ['df_7K2QX_M04TBX', false],
     ['df_7K2QX-M04TB', false],
@@ -561,31 +580,37 @@ describe('a result', () => {
   const keep = (registerAs: string, sql: string, limit = 0) =>
     bridge.query(ctx, { limit, registerAs, sql });
 
-  it('is returned up to 50 MB of values, and fails as a whole past that', async () => {
-    const { rows } = await bridge.query(ctx, { limit: 100, sql: megabytes(49) });
-    expect(rows).toHaveLength(49);
-    const over = bridge.query(ctx, { limit: 100, sql: megabytes(51) });
-    await expect(over).rejects.toMatchObject({
-      message: 'The answer has more than 50 MB of values, so none of it is returned.',
-      data: { reason: 'result_too_large' },
-    });
+  it.each([49, 51])('returns all %i MB of values within the requested page', async (count) => {
+    const { rows, truncated } = await bridge.query(ctx, { limit: 100, sql: megabytes(count) });
+    expect(rows).toHaveLength(count);
+    expect(rows[1]?.x).toHaveLength(1_000_001);
+    expect(truncated).toBe(false);
   });
 
   it.each([
     [
       'names of columns, which every row repeats',
       `SELECT 1 AS "${'n'.repeat(9000)}" FROM range(6000)`,
+      6000,
+      0,
     ],
-    ['short values', 'SELECT * FROM (SELECT range(400) AS l FROM range(9000)), (SELECT 1)'],
-    // 20 bytes each: two brackets, a comma, a space and 16.
-    ['lists of nothing', 'SELECT list([]) AS l FROM range(2600000)'],
-    // 154 bytes each: 10 of text, a comma's 16 and 128.
-    ['records in a list', "SELECT list({'a': i % 7}) AS l FROM range(340000) t(i)"],
-  ])('of many %s is too large, too', async (_what, sql) => {
-    expect(await reasonOf(bridge.query(ctx, { limit: 10_000, sql }))).toBe('result_too_large');
+    [
+      'short values',
+      'SELECT * FROM (SELECT range(400) AS l FROM range(9000)), (SELECT 1)',
+      9000,
+      400,
+    ],
+    ['lists of nothing', 'SELECT list([]) AS l FROM range(2600000)', 1, 2_600_000],
+    ['records in a list', "SELECT list({'a': i % 7}) AS l FROM range(340000) t(i)", 1, 340_000],
+  ])('returns many %s without a byte estimate', async (_what, sql, count, length) => {
+    const { rows, truncated } = await bridge.query(ctx, { limit: 10_000, sql });
+    expect(truncated).toBe(false);
+    expect(rows).toHaveLength(count);
+    if (length) expect(rows.at(-1)?.l).toHaveLength(length);
+    else expect(rows.at(-1)?.['n'.repeat(9000)]).toBe(1);
   });
 
-  it('is measured over the rows it returns, not over those left in the engine', async () => {
+  it('reports more rows even with a small or empty preview', async () => {
     const { rows, truncated } = await bridge.query(ctx, { limit: 3, sql: megabytes(80) });
     expect([rows.length, truncated]).toEqual([3, true]);
     const none = await bridge.query(ctx, { limit: 0, sql: megabytes(80) });
@@ -628,15 +653,15 @@ describe('a result', () => {
     expect(await names()).toEqual(['df_QUERY_00001', 'df_WIDE0_01000']);
   });
 
-  it('is too large when the engine has no memory left for it', async () => {
+  it.each([
+    'Out of Memory Error: could not allocate block',
+    'Failed to append: could not allocate block',
+    'Failed to append: failed to allocate block',
+  ])('reports engine allocation failure: %s', async (message) => {
     vi.spyOn(DuckdbProvider.prototype, 'query').mockRejectedValueOnce(
-      new McpError(
-        JsonRpcErrorCode.DatabaseError,
-        'Out of Memory Error: could not allocate block',
-        {
-          reason: 'sql_execution_error',
-        },
-      ),
+      new McpError(JsonRpcErrorCode.DatabaseError, message, {
+        reason: 'query_out_of_memory',
+      }),
     );
     await expect(bridge.query(ctx, { limit: 1, sql: 'SELECT 1' })).rejects.toMatchObject({
       message: 'The query, or its result, needs more memory than there is for one.',
@@ -644,10 +669,11 @@ describe('a result', () => {
     });
   });
 
-  it('is not kept either when the rows to return with it are over 50 MB', async () => {
-    expect(await reasonOf(keep('df_LARGE_00002', megabytes(60), 60))).toBe('result_too_large');
-    expect(await names()).toEqual(['df_QUERY_00001']);
-    const kept = await keep('df_LARGE_00002', megabytes(60), 2);
+  it('keeps a large result with either a full or a partial preview', async () => {
+    const full = await keep('df_LARGE_00002', megabytes(60), 60);
+    expect([full.rows.length, full.row_count, full.truncated]).toEqual([60, 60, false]);
+    expect(await names()).toEqual(['df_LARGE_00002', 'df_QUERY_00001']);
+    const kept = await keep('df_LARGE_00003', megabytes(60), 2);
     expect([kept.rows.length, kept.row_count, kept.truncated]).toEqual([2, 60, true]);
   });
 });

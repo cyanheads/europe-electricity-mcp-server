@@ -19,16 +19,14 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import { forbidden, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
 import {
-  ANSWER_SIZE,
   canonicalName,
   inTerms,
   missingTable,
   NAME_CHARACTERS,
   select,
+  TABLE_BYTES,
   TABLE_ROW_BYTES,
-  TABLE_SIZE,
   tooLarge,
-  withCanonicalNames,
 } from '@/services/canvas/select.js';
 import { createTurns } from '@/services/canvas/turns.js';
 import { parseWindow } from '@/services/time/window.js';
@@ -36,7 +34,7 @@ import { parseWindow } from '@/services/time/window.js';
 const MAX_TABLE_ROWS = 2_000_000;
 const MAX_TABLE_COLUMNS = 1000;
 /** What all tables of one canvas may hold together. */
-const MAX_ON_CANVAS = { bytes: 3 * TABLE_SIZE.bytes, rows: 6_000_000, tables: 100 };
+const MAX_ON_CANVAS = { bytes: 3 * TABLE_BYTES, rows: 6_000_000, tables: 100 };
 const TABLE_TTL_MS = 24 * 60 * 60 * 1000;
 const QUERY_TIMEOUT_MS = 30_000;
 const QUERIES_AT_ONCE = 2;
@@ -105,8 +103,7 @@ export interface CanvasBridge {
   drop(ctx: Context, table: string): Promise<boolean>;
   /**
    * Runs one SELECT, two at a time for each tenant, for at most 30 seconds with the wait. Fails with the reasons of the
-   * framework's SQL gate, as `query_timeout`, or as `result_too_large` when the rows to return pass 50 MB or a result to keep
-   * is more than a table holds.
+   * framework's SQL gate, as `query_timeout`, or as `result_too_large` for a memory or stored-table limit.
    */
   query(
     ctx: Context,
@@ -174,25 +171,16 @@ export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
       });
     },
 
-    async query(ctx, { limit, registerAs = '', sql: written }) {
+    async query(ctx, { limit, registerAs = '', sql }) {
       const instance = await liveCanvas(ctx);
       if (!instance) throw missingTable();
-      const sql = withCanonicalNames(written);
       const table = canonicalName(registerAs);
       return await timed(ctx, `${sql} ${table}`, async (signal) => {
-        /** The first rows of some SQL. For none, one is read all the same, to see whether there are any. */
-        const read = async (from: string) => {
-          const rowLimit = Math.max(limit, 1);
-          return await select(instance, from, {
-            preview: limit,
-            rowLimit,
-            rows: rowLimit + 1,
-            signal,
-            size: ANSWER_SIZE,
-          });
-        };
         if (table === '') {
-          const { columns, rowCount, rows, truncated } = await read(sql);
+          const { columns, rowCount, rows, truncated } = await select(instance, sql, {
+            limit,
+            signal,
+          });
           return {
             columns,
             rows,
@@ -202,12 +190,9 @@ export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
         }
 
         const { columns, rowCount } = await select(instance, sql, {
-          preview: 0,
+          limit: MAX_TABLE_ROWS,
           registerAs: table,
-          // One more than fits shows that there are too many.
-          rows: MAX_TABLE_ROWS + 1,
           signal,
-          size: TABLE_SIZE,
           ttlMs: TABLE_TTL_MS,
         });
         return await orDrop(instance, table, async () => {
@@ -221,7 +206,17 @@ export function createCanvasBridge(canvas: DataCanvas): CanvasBridge {
               `The result has ${count(columns.length)} columns, and one table holds at most ${count(MAX_TABLE_COLUMNS)}, so it was not kept.`,
             );
           }
-          const { rows } = await read(`FROM ${table}`);
+          // The table count is exact. Read only the preview, once the table has passed all three limits.
+          const rows =
+            limit === 0
+              ? []
+              : (
+                  await instance.query(`FROM ${table} LIMIT ${limit}`, {
+                    denySystemCatalogs: true,
+                    rowLimit: limit,
+                    signal,
+                  })
+                ).rows;
           // The query is done, so what is left isn't held to its time. It keeps its turn, though: until a table is admitted,
           // nothing counts it.
           const { dropped, expires_at } = await toAdd(ctx, ctx.signal, () =>
