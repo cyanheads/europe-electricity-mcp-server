@@ -15,7 +15,7 @@ const RELATIVE_DAYS: ReadonlyMap<string, number> = new Map([
 ]);
 const DATE_OR_MONTH = /^(?:19|20)\d{2}-\d{2}(-\d{2})?$/;
 const TIMESTAMP =
-  /^((?:19|20)\d{2}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)? ?(?:(Z)|([+-])(\d{2}):?(\d{2})?)?$/i;
+  /^((?:19|20)\d{2}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}(?:\.\d+)?))? ?(?:(Z)|([+-])(\d{2}):?(\d{2})?)?$/i;
 
 /**
  * The window a caller asked for in one area's clock, or null when both bounds are missing and the tool's default applies.
@@ -111,10 +111,15 @@ function readBound(
   const [, day = '', time = '', seconds = '0', utc, sign, hours = '0', minutes = '0'] = timestamp;
   let local = localSeconds(day, time);
   const offset = (Number(hours) * 60 + Number(minutes)) * 60;
-  if (local === undefined || Number(seconds) > 59 || Number(minutes) > 59 || offset > 14 * 3600) {
+  if (
+    local === undefined ||
+    Number(seconds.slice(0, 2)) > 59 ||
+    Number(minutes) > 59 ||
+    offset > 14 * 3600
+  ) {
     throw invalid("which isn't a time that exists");
   }
-  if (name === 'to' && Number(seconds) > 0) local += 60;
+  if (name === 'to' && /[1-9]/.test(seconds)) local += 60;
   let moment = sign === '-' ? local + offset : local - offset;
   if (!utc && !sign) {
     moment = fromLocal(local, zone);

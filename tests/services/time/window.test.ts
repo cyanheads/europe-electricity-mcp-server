@@ -107,6 +107,17 @@ describe('a window with both bounds', () => {
     ]);
   });
 
+  it.each([
+    ['00.000', '14:59'],
+    ['00.001', '15:00'],
+    ['00.000000001', '15:00'],
+    ['59.999', '15:00'],
+  ])('includes the last partial minute for %s seconds', (seconds, end) => {
+    expect(
+      readIso({ from: '2026-07-07T13:00:00.001Z', to: `2026-07-07T16:59:${seconds}+02:00` }),
+    ).toEqual(['2026-07-07T13:00Z', `2026-07-07T${end}Z`]);
+  });
+
   it('takes the first of a clock time that comes twice, and either one by its offset', () => {
     const from = (text: string) => readIso({ from: text, to: '2026-10-26' })?.[0];
     expect(from('2026-10-25T02:30')).toBe('2026-10-25T00:30Z');
