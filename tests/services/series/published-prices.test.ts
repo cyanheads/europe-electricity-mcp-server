@@ -101,7 +101,7 @@ describe('days of a clock change, DE-LU', () => {
   });
 });
 
-describe('the main auction that is missing on 19 December 2026 (T8)', () => {
+describe('the main auction that is missing on 19 December 2026 (historical T8 fixture)', () => {
   const span = marketDay('2026-12-19');
   const cover = (code: string, auction: Auction, newest: string) => {
     const t = prices('prices-2026-12-19', code, span, auction);

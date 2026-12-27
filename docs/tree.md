@@ -1,6 +1,6 @@
 # europe-electricity-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 18:09:45
+Generated on: 2026-12-27 15:38:04
 
 ```text
 europe-electricity-mcp-server/
@@ -134,7 +134,6 @@ europe-electricity-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -154,6 +153,7 @@ europe-electricity-mcp-server/
 │   │       │   ├── dataframe-describe.tool.ts
 │   │       │   ├── dataframe-drop.tool.ts
 │   │       │   ├── dataframe-query.tool.ts
+│   │       │   ├── get-contracted-reserves.tool.ts
 │   │       │   ├── get-flows.tool.ts
 │   │       │   ├── get-generation.tool.ts
 │   │       │   ├── get-hydro-storage.tool.ts
@@ -194,6 +194,7 @@ europe-electricity-mcp-server/
 │   │   │   ├── load-worker.ts
 │   │   │   ├── loader.ts
 │   │   │   ├── reader.ts
+│   │   │   ├── reserves.ts
 │   │   │   ├── serve-call.ts
 │   │   │   ├── tsv.ts
 │   │   │   ├── warm-up.ts
@@ -309,6 +310,7 @@ europe-electricity-mcp-server/
 │   │       │   ├── dataframe-describe.tool.test.ts
 │   │       │   ├── dataframe-drop.tool.test.ts
 │   │       │   ├── dataframe-query.tool.test.ts
+│   │       │   ├── get-contracted-reserves.tool.test.ts
 │   │       │   ├── get-flows.tool.test.ts
 │   │       │   ├── get-generation.tool.test.ts
 │   │       │   ├── get-hydro-storage.tool.test.ts

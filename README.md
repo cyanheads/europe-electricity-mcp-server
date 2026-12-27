@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/europe-electricity-mcp-server</h1>
   <p><b>Look up European electricity prices, generation, demand, cross-border flows, and power plant outages from ENTSO-E via MCP. STDIO or Streamable HTTP.</b>
-  <div>13 Tools (+1 opt-in)</div>
+  <div>14 Tools (+1 opt-in)</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/europe-electricity-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/europe-electricity-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/europe-electricity-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/europe-electricity-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/europe-electricity-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/europe-electricity-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -44,6 +44,7 @@ You need a free account on ENTSO-E's [Transparency Platform](https://transparenc
 | `eurogrid_get_flows` | Exports and imports across each border, as metered or as traded, with offered day-ahead transfer capacity beside day-ahead schedules |
 | `eurogrid_search_outages` | Planned and forced outages of power plants, interconnectors and offshore grid links, with reason and expected end |
 | `eurogrid_get_imbalance_prices` | What being out of balance cost or paid, and the system's surplus or deficit |
+| `eurogrid_get_contracted_reserves` | Reserve capacity under contract and its price per MW for each settlement period |
 | `eurogrid_get_installed_capacity` | Installed capacity by country, fuel and year, or plant by plant |
 | `eurogrid_get_unit_generation` | What a named power plant or unit produced, against its registered capacity |
 | `eurogrid_get_hydro_storage` | Energy stored in reservoirs by week, against the same week in earlier years |
@@ -99,6 +100,7 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 - `area` is a country, read against neighboring countries, or a price zone, read against neighboring zones. `counterpart` is one neighbor, or `total` for all borders together
 - `basis` is `physical` (metered, default), `scheduled_day_ahead` (with offered day-ahead transfer capacity per border where published, from December 2014) or `scheduled_total` (with intraday trade). What was traded often differs from what flowed
 - `borders` has energy each way, hours exporting and importing, peaks, and for `scheduled_day_ahead` hours compared with, equal to, and above positive offered transfer capacity; `latest` and `net_position` cover all borders. Positive net is export
+- When an offer is missing, `notes` names an alternative area or counterpart only where the loaded files show an offer for that border in the window
 - Without dates, the last 24 published hours. Up to 366 days; 100 rows per call by default, up to 8,000
 
 ---
@@ -107,7 +109,7 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 
 - `kind` is `generation` (default), `transmission` (cross-border capacity) or `offshore_grid` (wind farm connections). Without dates, what is out now; up to 92 days
 - Filter by `areas`, `fuels`, `type` (`planned` or `forced`), `asset` (name or EIC code), `counterpart`, `min_unavailable_mw`, or `text` (words in the operator's reason or comment). One that doesn't fit the `kind` fails as `filter_not_supported`
-- For plants, `totals` adds up the capacity out by fuel and unit, and over a window the energy lost, also by day. Overlapping notices count once
+- For plants, `totals` adds up the capacity out by fuel and unit, and over a window the energy lost, also by day. Overlapping notices count once. Losses follow the registered capacity through each change. `installed_mw` and `available_mw` describe the first peak loss
 - `include_segments` adds capacity steps overlapping the window (or, for one moment, the step in force and those after it; staged tables keep full-month steps), `include_versions` earlier versions, and `include_inactive` cancelled and withdrawn notices
 - 25 rows per call by default, up to 1,000, or 100 with `include_versions`. `units_limit` sets how many units `totals.largest_units` lists (generation only; default 25, up to 5,000, `0` for none). `sort` is `largest` (default), `start`, `end` or `published`
 
@@ -117,15 +119,23 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 
 - `areas` takes countries or zones; omit it for every imbalance area
 - Returns the surplus and deficit price, the system volume (positive when long), and `payment`, a sentence on who pays whom by the sign of each price
-- `status` says whether a price is `final`, `provisional` (it can still change) or `not_stated`
+- `status` describes the prices and `volume_status` the system volume. Each can be `final`, `provisional` or `not_stated`. Check both before treating a settlement as final
 - Without dates, the last 24 published hours. Up to 366 days, and areas times days up to 15,000; 100 published intervals per call by default, up to 5,000
+
+---
+
+### `eurogrid_get_contracted_reserves` <sub>tool</sub>
+
+- Select settlement periods by start time in each scheduling area. The default is today. Request up to 31 days, 100 rows by default or up to 2,000
+- Filter by `areas`, `reserve_type` (FCR, aFRR, mFRR or RR), `direction`, `product` and `horizon`
+- Each row identifies a procurement, its contracted MW and the published price per MW for that period. Several awards can share a start. A symmetric award pays once for both directions
 
 ---
 
 ### `eurogrid_get_installed_capacity` <sub>tool</sub>
 
 - `by: "fuel"` (default) gives each country's capacity by fuel on 1 January of this year, or of the `years` you list from 2014 on, with the change between them
-- `by: "unit"` lists plants and their units, largest first, with EIC codes, capacity, location and status. `unit` finds a plant by name, code or place
+- `by: "unit"` lists plants and their units, largest first, with EIC codes, capacity, location and status. `unit` finds a plant by name, code or place. Supply four-digit years in either mode. The unit registry can include records before 2014
 - `status` is `commissioned` (default), `decommissioned`, `cancelled` or `any`
 - 100 rows per call by default, up to 3,500
 
@@ -133,9 +143,9 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 
 ### `eurogrid_get_unit_generation` <sub>tool</sub>
 
-- `units` takes unit or plant names ("Flamanville 3") or EIC codes; a plant name covers all its units
+- `units` takes up to 1,000 distinct unit or plant names or EIC codes. The first 100 are served in order. Pass `remaining_units` as `units` with the same `window` for the next group. Only the served names contribute to summaries and staged rows
 - Returns energy, mean, peak, hours at zero, and `share_of_registered`, the output as a share of registered capacity
-- A name that fits several plants comes back under `ambiguous` with the codes to pass instead; a call in which no name matches fails as `unit_not_found`
+- Each `ambiguous` name includes `total_candidates` and up to `candidates_limit` plants with codes to use instead. The default is 25, the maximum is 1,000 and `0` returns counts only. Changing `offset` pages the production rows
 - Without dates, the newest 7 published days. Up to 92 days, and units times days up to 15,000; 100 rows per call by default, up to 8,000
 
 ---
@@ -160,7 +170,7 @@ Ships the [`europe-electricity-guide`](./skills/europe-electricity-guide/SKILL.m
 
 - `sql` is one read-only DuckDB SELECT over tables made by calling a data tool with `stage: true`. Joins, aggregates, window functions and CTEs work
 - `register_as` keeps the result as a new table, under a name of the form `df_XXXXX_XXXXX`
-- 1,000 rows by default, up to 10,000. A query can run for 30 seconds (`query_timeout`) and return 50 MB (`result_too_large`)
+- 1,000 rows by default, up to 10,000. A query can run for 30 seconds (`query_timeout`). `result_too_large` reports engine memory or stored-table limits. Nested cells appear as JSON in the text table
 
 ---
 
@@ -182,7 +192,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 ENTSO-E-specific:
 
-- Areas take country names, zone codes or EIC codes, and country names work in more than 30 European languages ("Frankreich", "Česko")
+- Areas take country names, zone codes or EIC codes, and country names work in more than 30 European languages ("Frankreich", "Česko"). Use `DK` for Denmark and `DK_CTA` or `CTA|DK` for the Danish control area
 - A country name stands for what each tool needs: "Germany" is the DE-LU price zone for prices and outages, and the country for load and generation
 - Dates are whole days in each area's own time, or market days for prices, 23- and 25-hour days included
 - Load, generation and flows appear within about three hours in most areas, day-ahead prices the afternoon before, and plant output within hours in some areas and up to five days in most
@@ -191,10 +201,10 @@ ENTSO-E-specific:
 
 Agent-friendly output:
 
-- `outcome` and per-series `coverage` say why a value is absent: `not_yet_published`, `missing_upstream`, `not_reported` or `loading`. A gap is never returned as 0, and `notes` warns when an area publishes 0 where zeros can stand for missing data. On multi-day series tools, `gaps_limit` controls how many gaps each coverage entry lists (default shares 100 across gapped entries, at least 3 each, with `gaps_total` when cut)
-- SQL over long windows: `stage: true` on the price, generation, load, flow, outage, imbalance and unit output tools puts every row, up to 2,000,000, in a table. It lasts 24 hours from its last use, and 7 days at most
-- `resolution` sets the row size of a series: `native`, `hour`, `day`, `week` or `month`. Rows of a day or longer also carry energy in MWh, or for prices the hours below zero
-- `from` and `to` take a date, a month, a timestamp, `today`, `yesterday`, `tomorrow` or `now`. Lists take arrays or comma-separated text, up to 100 entries
+- `outcome` and per-series `coverage` say why a value is absent: `not_yet_published`, `missing_upstream`, `not_reported` or `loading`. A gap is never returned as 0, and `notes` counts possible placeholder zeros by area and distinguishes reservoir comparison weeks. On multi-day series tools, `gaps_limit` controls how many gaps each coverage entry lists (default shares 100 across gapped entries, at least 3 each, with `gaps_total` when cut)
+- SQL over long windows: `stage: true` on the price, generation, load, flow, outage, imbalance, contracted reserve and unit output tools puts every row, up to 2,000,000, in a table. It lasts 24 hours from its last use, and 7 days at most
+- `resolution` sets the row size of a series: `native`, `hour`, `day`, `week` or `month`. Rows of a day or longer also carry energy in MWh, or for prices the hours below zero. Native interval rows and their SQL tables carry `duration_minutes` for the part of each interval inside the window
+- `from` and `to` take a date, a month, a timestamp, `today`, `yesterday`, `tomorrow` or `now`. Lists take arrays or comma-separated text. Exact repeats count once after trimming. `areas`, `fuels` and `years` take up to 100 distinct entries. A list of commas alone is invalid
 - `limit: 0` returns the summary without rows, `next_offset` gives the next page, and a `limit` above the cap is lowered with a notice
 - Every data answer has a credit line and names its datasets with their license and export time
 - Typed errors with a recovery hint, such as `area_not_found`, `window_too_long`, `request_too_large`, `credential_rejected`, and `rate_limited` with `retryAfter`
@@ -249,7 +259,7 @@ The Claude Desktop bundle (`.mcpb`) leaves out SQL: no `stage` input and no data
 | `ENTSOE_PASSWORD` | **Required.** Password of that account. | — |
 | `EUROGRID_CACHE_DIR` | Absolute path of the directory for downloaded data; a leading `~/` is expanded. | [OS cache directory](#cache) |
 | `EUROGRID_CACHE_MAX_MB` | Cache size in MB above which data from before last month is deleted, longest unused first. At least `512`. | `2048` |
-| `EUROGRID_CLAMP_LIMITS` | `true` lowers a `limit` or `units_limit` above a tool's cap to the cap and says so. `false` rejects the call. | `true` |
+| `EUROGRID_CLAMP_LIMITS` | `true` lowers a `limit`, `units_limit` or `candidates_limit` above a tool's cap to the cap and says so. `false` rejects the call. | `true` |
 | `EUROGRID_DATAFRAME_DROP_ENABLED` | `true` adds `eurogrid_dataframe_drop`, which deletes a staged table before it expires. | `false` |
 | `CANVAS_PROVIDER_TYPE` | `none` turns off staging and the dataframe tools. Set it when you serve others over HTTP with `MCP_AUTH_MODE=none`, where all callers share one set of tables. | `duckdb` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
@@ -276,7 +286,7 @@ Downloaded data is kept in one SQLite database, without credentials. Unless `EUR
 
 - The first call for a month downloads that month's files. A call waits up to 30 seconds, then answers `outcome: "loading"` while the downloads go on: repeat the same call, more than once for a long window
 - The server looks for newer data at most every 10 minutes, and once a day for the unit list. When it can't be fetched, the stored copy answers, marked `stale_since`
-- Over HTTP, this month's and last month's files load at startup and are checked every hour, all but the long-range load forecasts
+- Over HTTP, this month's and last month's files load at startup and are checked every hour, except for contracted reserves and long-range load forecasts
 
 ### Usage reports
 
@@ -288,7 +298,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
