@@ -14,6 +14,8 @@ const maxMw = (unitCode: string): number => (unitCode.startsWith('26W') ? 4000 :
 
 /** Looks units up. `at` is epoch seconds: the record in force then, or else the first one after it. */
 export interface UnitIndex {
+  /** Instants when the registry's choice for this unit or plant can change, in order. */
+  boundaries(code: string): readonly number[];
   /** By unit code. */
   byCode(code: string, at: number): UnitRecord | undefined;
   /** Up to three plant names near one that matches nothing, nearest first. */
@@ -50,12 +52,27 @@ export function createUnitIndex(published: readonly UnitRecord[]): UnitIndex {
   }
 
   const byCode = (code: string, at: number) => recordAt(byUnit.get(code) ?? [], at);
+  const boundaries = new Map<string, number[]>();
   let matcher: UnitMatcher | undefined;
   // Reading every name takes a moment, and most calls don't look one up.
   const names = () =>
     (matcher ??= unitMatcher(records, (code) => newestOf(byUnit.get(code) ?? [])));
   return {
     byCode,
+    boundaries(code) {
+      const known = boundaries.get(code);
+      if (known) return known;
+      const changes = new Set<number>();
+      for (const key of [code, ...(byPlant.get(code) ?? [])]) {
+        for (const { validFrom, validTo } of byUnit.get(key) ?? []) {
+          changes.add(validFrom);
+          if (validTo !== null) changes.add(validTo);
+        }
+      }
+      const ordered = [...changes].sort((a, b) => a - b);
+      if (ordered.length) boundaries.set(code, ordered);
+      return ordered;
+    },
     closest: (input) => names().closest(input),
     match: (input) => names().match(input),
     records: published,

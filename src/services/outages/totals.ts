@@ -5,6 +5,7 @@
 
 import { areaByEic } from '@/services/areas/resolve.js';
 import { lossByDay, type WindowLoss } from '@/services/outages/by-day.js';
+import { lowestMw } from '@/services/outages/merge.js';
 import { roundPower } from '@/services/rounding.js';
 import { chunksOf, eachSlice } from '@/services/series/slices.js';
 import { formatLocal } from '@/services/time/zones.js';
@@ -76,8 +77,12 @@ export function withMemory(units: UnitIndex): UnitIndex {
   return { ...units, byCode: keep(units.byCode), plantUnits: keep(units.plantUnits) };
 }
 
-/** Capacity the registry has for an asset at the start of the window, or the first one after it: a unit's, else a plant's. */
-export function registeredMw(units: UnitIndex, code: string, window: Span): number | undefined {
+/** Capacity at the start of one step, or the next usable registration (R17). */
+export function registeredMw(
+  units: UnitIndex,
+  code: string,
+  window: Pick<Span, 'from'>,
+): number | undefined {
   const unit = units.byCode(code, window.from);
   if (!unit || unit.validFrom > window.from) {
     const plant = units.plantUnits(code, window.from).find(({ plantMw }) => plantMw !== null);
@@ -90,9 +95,41 @@ export function registeredMw(units: UnitIndex, code: string, window: Span): numb
   return;
 }
 
-/** MWh one notice alone takes away inside the window, unrounded. */
-export function energyLost(notice: StoredNotice, installedMw: number, window: Span): number {
-  return energyOf(lossOf(leftOver(segmentsIn(notice, window)), installedMw));
+/** A registration can start during a constant published step, or overlap an earlier open-ended one. */
+function splitAtRegistrations(steps: readonly Step[], boundaries: readonly number[]): Step[] {
+  const split: Step[] = [];
+  let next = 0;
+  for (const step of steps) {
+    let from = step.from;
+    for (let end = boundaries[next]; end !== undefined && end < step.to; end = boundaries[++next]) {
+      if (end > from) split.push({ from, to: end, mw: step.mw });
+      from = Math.max(from, end);
+    }
+    split.push({ from, to: step.to, mw: step.mw });
+  }
+  return split;
+}
+
+/** Compute notice and combined losses on the same timeline. The first positive peak fixes the reported pair of capacities. */
+export function generationLoss(units: UnitIndex, code: string, segments: readonly Segment[]) {
+  const start = segments.reduce((earliest, [from]) => Math.min(earliest, from), Infinity);
+  const left = splitAtRegistrations(leftOver(segments), units.boundaries(code));
+  const lost: Step[] = [];
+  let installed = registeredMw(units, code, { from: start });
+  let available = lowestMw(segments);
+  let peak: number | undefined;
+  for (const step of left) {
+    const capacity = registeredMw(units, code, step);
+    if (capacity === undefined) continue;
+    const mw = Math.max(0, capacity - step.mw);
+    if (mw > (peak ?? 0)) {
+      installed = capacity;
+      available = step.mw;
+    }
+    peak = Math.max(mw, peak ?? 0);
+    lost.push({ ...step, mw });
+  }
+  return { installed, available, lost, peak, start };
 }
 
 /**
@@ -106,7 +143,7 @@ export function outageTotals(
   window: Span | ((notice: StoredNotice) => Span),
 ): OutageTotals {
   const windowOf = typeof window === 'function' ? window : () => window;
-  return totalsOf(assetsOf(notices, units, windowOf), windowOf);
+  return totalsOf(assetsOf(notices, units, windowOf), windowOf, units);
 }
 
 /** The same a slice at a time, for more notices than one country has. */
@@ -121,7 +158,7 @@ export async function outageTotalsInSlices(
     assetsOf(chunk, units, windowOf),
   );
   const [totals] = await eachSlice([slices.flatMap((assets) => [...assets])], signal, (assets) =>
-    totalsOf(new Map(assets), windowOf),
+    totalsOf(new Map(assets), windowOf, units),
   );
   return totals as OutageTotals;
 }
@@ -129,8 +166,9 @@ export async function outageTotalsInSlices(
 function totalsOf(
   assets: ReadonlyMap<string, Asset>,
   windowOf: (notice: StoredNotice) => Span,
+  units: UnitIndex,
 ): OutageTotals {
-  const entries = takeInUnits(assets).map((asset) => summarize(asset, windowOf));
+  const entries = takeInUnits(assets, units).map((asset) => summarize(asset, windowOf));
 
   const byFuel = new Map<string, FuelTotal>();
   for (const { atZero, loss, lostMwh } of entries) {
@@ -145,11 +183,13 @@ function totalsOf(
     byFuel.set(loss.fuel, total);
     total.units++;
     if (atZero) total.units_at_zero++;
+    // A member can establish a plant's loss even when the plant has no rating at that peak.
     if (loss.installed_mw === undefined || loss.unavailable_mw === undefined) {
       total.units_without_installed++;
-      continue;
+    } else {
+      total.installed_mw += loss.installed_mw;
     }
-    total.installed_mw += loss.installed_mw;
+    if (loss.unavailable_mw === undefined) continue;
     total.unavailable_mw += loss.unavailable_mw;
     if (lostMwh !== undefined) total.unavailable_mwh = (total.unavailable_mwh ?? 0) + lostMwh;
   }
@@ -190,16 +230,15 @@ function assetsOf(
   for (const [code, { left, notices: own }] of live) {
     own.sort((a, b) => (b.published ?? 0) - (a.published ?? 0));
     const newest = own[0] as StoredNotice;
-    const window = windowOf(newest);
-    const record = units.byCode(code, window.from);
-    const installed = registeredMw(units, code, window);
+    const { installed, lost, start } = generationLoss(units, code, left);
+    const record = units.byCode(code, start);
     assets.set(code, {
       code,
       installed,
       notices: own,
       fuel: newest.fuel ?? record?.fuel ?? 'unknown',
       atZero: left.some(([, , mw]) => mw === 0),
-      lost: installed === undefined ? [] : lossOf(leftOver(left), installed),
+      lost,
       plantCode: record?.plantCode,
     });
   }
@@ -210,7 +249,7 @@ function assetsOf(
  * Makes a plant with a notice of its own and its units one entry, which at each moment loses what the plant's notice says or
  * what its units' notices add up to, whichever is more. Units stay on their own when the plant's capacity isn't known.
  */
-function takeInUnits(assets: ReadonlyMap<string, Asset>): Asset[] {
+function takeInUnits(assets: ReadonlyMap<string, Asset>, units: UnitIndex): Asset[] {
   const taken = new Map<Asset, Asset[]>();
   const entries: Asset[] = [];
   for (const asset of assets.values()) {
@@ -225,11 +264,26 @@ function takeInUnits(assets: ReadonlyMap<string, Asset>): Asset[] {
       members.flatMap(({ lost }) => lost),
       (covering) => covering.reduce((sum, { mw }) => sum + mw, 0),
     );
-    const lost = overlaid([...entry.lost, ...ofMembers], highest);
+    const lost = splitAtRegistrations(
+      overlaid([...entry.lost, ...ofMembers], highest),
+      units.boundaries(entry.code),
+    );
+    let installed = entry.installed;
+    let atZero = entry.atZero;
+    let peak = 0;
+    for (const step of lost) {
+      const capacity = registeredMw(units, entry.code, step);
+      if (capacity !== undefined && step.mw >= capacity) atZero = true;
+      if (step.mw > peak) {
+        installed = capacity;
+        peak = step.mw;
+      }
+    }
     return {
       ...entry,
       lost,
-      atZero: entry.atZero || highest(lost) >= (entry.installed ?? Infinity),
+      installed,
+      atZero,
       notices: [...entry.notices, ...members.flatMap(({ notices }) => notices)],
     };
   });
@@ -279,11 +333,8 @@ function leftOver(segments: readonly Segment[]): Step[] {
   return overlaid(steps, (covering) => Math.min(...covering.map(({ mw }) => mw)));
 }
 
-function lossOf(left: readonly Step[], installedMw: number): Step[] {
-  return left.map((step) => ({ ...step, mw: Math.max(0, installedMw - step.mw) }));
-}
-
-function energyOf(lost: readonly Step[]): number {
+/** Unrounded MWh over non-overlapping, capacity-adjusted steps. */
+export function energyOf(lost: readonly Step[]): number {
   return lost.reduce((sum, { from, mw, to }) => sum + (mw * (to - from)) / HOUR, 0);
 }
 

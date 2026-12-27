@@ -499,9 +499,107 @@ const SEED = {
   ],
 };
 
+describe('a plant whose rating lapses while its unit stays registered', () => {
+  const from = '2026-12-23T22:00Z';
+  const change = '2026-12-23T23:00Z';
+  const to = '2026-12-24T00:00Z';
+  const tools = useTools(
+    {
+      units: [
+        unit('U', 'Unit', { unitMw: 500, validTo: sec(change) }),
+        unit('U', 'Unit', { unitMw: 500, plantMw: null, validFrom: sec(change) }),
+      ],
+      notices: [
+        generation('plant', [step(from, change, 600)], {
+          assetCodes: 'P-ALPHA',
+          assetType: 'PRODUCTION',
+        }),
+        generation('unit', [step(change, to, 0)], { assetCodes: 'U' }),
+      ],
+    },
+    { now: '2026-12-25T00:00Z' },
+  );
+
+  it('knows the loss on each side of the change', async () => {
+    const first = await tools.call(searchOutages, { from, to: change });
+    const second = await tools.call(searchOutages, { from: change, to });
+    expect(first.data.totals.by_fuel).toMatchObject([{ installed_mw: 800, unavailable_mwh: 200 }]);
+    expect(second.data.totals.by_fuel).toMatchObject([{ installed_mw: 500, unavailable_mwh: 500 }]);
+  });
+
+  it('counts known unit losses when the plant rating is missing at the peak', async () => {
+    const answer = await tools.call(searchOutages, { from, to });
+    const { by_day, by_fuel, largest_units } = answer.data.totals;
+    const loss = { unavailable_mw: 500, unavailable_mwh: 700 };
+    expect(largest_units).toMatchObject([{ code: 'P-ALPHA', ...loss }]);
+    expect(largest_units[0]).not.toHaveProperty('installed_mw');
+    expect(by_day).toEqual([
+      { date: '2026-12-23', unavailable_mwh: 200 },
+      { date: '2026-12-24', unavailable_mwh: 500 },
+    ]);
+    expect(by_fuel).toMatchObject([{ ...loss, installed_mw: 0, units_without_installed: 1 }]);
+    expect(answer.data.notes).toContain(
+      'Registered capacity is unknown at peak loss for at least one entry. Totals include known unit losses.',
+    );
+    expect(answer.text).not.toContain("isn't known");
+    expect(missingFromText(answer)).toEqual([]);
+  });
+});
+
+describe('changes to installed capacity', () => {
+  const from = '2026-12-24T00:00Z';
+  const change = '2026-12-24T02:00Z';
+  const to = '2026-12-24T04:00Z';
+  const tools = useTools(
+    {
+      units: [
+        { unitCode: 'A', unitMw: 300, validTo: sec(change) },
+        { unitCode: 'A', unitMw: 600, validFrom: sec(change) },
+      ],
+      notices: [
+        generation('changing', [step(from, change, 50), step(change, to, 100)], {
+          assetCodes: 'A',
+        }),
+      ],
+    },
+    { canvas: true, now: '2026-12-25T00:00Z' },
+  );
+
+  it('uses a single peak step for both capacities and integrates every step on both surfaces', async () => {
+    const args = { from, to, areas: ['DE-LU'] };
+    const answer = await tools.call(searchOutages, {
+      ...args,
+      min_unavailable_mw: 500,
+      stage: true,
+    });
+    const peak = { installed_mw: 600, unavailable_mw: 500, unavailable_mwh: 1500 };
+    expect(answer.data.rows).toMatchObject([{ ...peak, available_mw: 100 }]);
+    expect(answer.data.totals.by_fuel).toMatchObject([peak]);
+    expect(missingFromText(answer)).toEqual([]);
+    const result = await tools.call(dataframeQuery, { sql: `FROM ${answer.data.staged.table}` });
+    expect(result.data.rows).toMatchObject([{ ...peak, available_mw: 100 }]);
+    const over = await tools.call(searchOutages, { ...args, min_unavailable_mw: 501 });
+    expect(over.data.rows).toEqual([]);
+  });
+});
+
 describe('a search', () => {
   const tools: Tools = useTools(SEED, { canvas: true, now: '2026-12-24T05:00Z' });
   const search = (args: Record<string, unknown> = {}) => tools.call(searchOutages, args);
+
+  it.each([
+    ['text', ', ,'],
+    ['asset', ', ,'],
+    ['fuels', ', ,'],
+    ['asset', '*'],
+    ['text', '-------'],
+    ['text', '('],
+  ] as const)('rejects punctuation alone in %s before loading: %s', async (field, value) => {
+    const { error, text } = await search({ [field]: value });
+    expect(error?.reason).toBe('invalid_arguments');
+    expect(text).toContain(field);
+    expect(tools.loaded).toEqual([]);
+  });
 
   it('returns what is out at this moment when called without arguments', async () => {
     const answer = await search();

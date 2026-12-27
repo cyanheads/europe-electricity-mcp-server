@@ -5,7 +5,13 @@
 
 import { describe, expect, it } from 'vitest';
 import { textFilter } from '@/services/outages/text-filter.js';
-import { energyLost, outageTotals, registeredMw, segmentsIn } from '@/services/outages/totals.js';
+import {
+  energyOf,
+  generationLoss,
+  outageTotals,
+  registeredMw,
+  segmentsIn,
+} from '@/services/outages/totals.js';
 import type { Segment, StoredNotice, UnitRecord } from '@/services/types.js';
 import { createUnitIndex } from '@/services/units/registry.js';
 import { publishedNotices, publishedUnits } from '../../fixtures/published/read-published.js';
@@ -52,14 +58,16 @@ describe('segmentsIn', () => {
   });
 });
 
-describe('energyLost', () => {
+describe('notice energy', () => {
+  const registry = createUnitIndex([UNIT_A]);
   it('adds MW times hours over the segments inside the window', () => {
     const own = notice('a', [
       [0, 4, 200],
       [4, 10, 450],
     ]);
     // 300 MW for 3 hours and 50 MW for 2.
-    expect(energyLost(own, 500, { from: h(1), to: h(6) })).toBe(1000);
+    const steps = segmentsIn(own, { from: h(1), to: h(6) });
+    expect(energyOf(generationLoss(registry, 'UNIT-A', steps).lost)).toBe(1000);
   });
 
   it('is never below 0, and counts nothing where no capacity is given', () => {
@@ -68,11 +76,40 @@ describe('energyLost', () => {
       [4, 6, null],
       [6, 7, 499.5],
     ]);
-    expect(energyLost(own, 500, DAY)).toBe(0.5);
+    expect(energyOf(generationLoss(registry, 'UNIT-A', segmentsIn(own, DAY)).lost)).toBe(0.5);
   });
 });
 
 describe('outageTotals', () => {
+  it('cuts overlaps at registry boundaries and uses the earliest peak loss', () => {
+    const registry = [
+      { ...UNIT_A, validTo: h(4) },
+      { ...UNIT_A, validFrom: h(4), validTo: h(8), unitMw: 700 },
+      { ...UNIT_A, validFrom: h(8), unitMw: 650 },
+    ];
+    const outages = [
+      notice('a', [[2, 10, 300]]),
+      notice('b', [
+        [6, 8, 200],
+        [8, 10, 150],
+      ]),
+    ];
+    // Two hours each at losses of 200, 400, 500 and 500 MW.
+    for (const from of [h(0), h(2)]) {
+      const { byDay, byFuel, units } = totals(outages, { from, to: h(10) }, registry);
+      const expected = { installed_mw: 700, unavailable_mw: 500, unavailable_mwh: 3200 };
+      expect(units).toMatchObject([expected]);
+      expect(byFuel).toMatchObject([{ ...expected, units_at_zero: 0 }]);
+      expect(byDay).toEqual([{ date: '2026-07-07', unavailable_mwh: 3200 }]);
+    }
+  });
+
+  it('does not carry an expired registration into a later notice', () => {
+    const result = totals([notice('a', [[4, 6, 0]])], DAY, [{ ...UNIT_A, validTo: h(4) }]);
+    expect(result.units[0]).not.toHaveProperty('unavailable_mw');
+    expect(result.byFuel[0]?.units_without_installed).toBe(1);
+  });
+
   it('counts overlapping notices on one unit once, at the lowest capacity of each moment', () => {
     const { byFuel, units } = totals([
       notice('first', [[0, 4, 200]], { published: 1 }),
@@ -390,6 +427,20 @@ describe('outageTotals', () => {
       expect(byFuel[0]).toMatchObject({ unavailable_mw: 800, units: 1, units_at_zero: 1 });
     });
 
+    it('checks zero against the plant capacity in each step, even away from peak loss', () => {
+      const changing = registry.flatMap((unit) => [
+        { ...unit, validTo: h(4) },
+        { ...unit, validFrom: h(4), plantMw: 500 },
+      ]);
+      const { byFuel } = totals([onPlant([[0, 4, 200]]), notice('a', [[4, 6, 0]])], DAY, changing);
+      expect(byFuel[0]).toMatchObject({
+        installed_mw: 800,
+        unavailable_mw: 600,
+        unavailable_mwh: 3400,
+        units_at_zero: 1,
+      });
+    });
+
     it('leaves units on their own where the plant has no notice or no known capacity', () => {
       expect(
         totals([notice('a', [[0, 1, 0]]), onB([[0, 1, 0]])], DAY, registry).units,
@@ -493,7 +544,7 @@ describe('French nuclear outages in July 2026 (T17)', () => {
     expect(losses[0]).toMatchObject({ unavailable_mwh: 759_375, unit: 'CHOOZ 2' });
     const oneByOne = own.reduce(
       (sum, each) =>
-        sum + energyLost(each, registeredMw(units, each.assetCodes ?? '', july) ?? 0, july),
+        sum + energyOf(generationLoss(units, each.assetCodes ?? '', segmentsIn(each, july)).lost),
       0,
     );
     expect(oneByOne).toBeCloseTo(2_817_307.2, 1);

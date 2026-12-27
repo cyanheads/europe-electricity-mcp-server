@@ -29,6 +29,7 @@ import {
   textInput,
   WINDOW_ALIASES,
   windowInputs,
+  wordInput,
 } from '@/mcp-server/tools/inputs.js';
 import {
   envelopeFields,
@@ -63,7 +64,7 @@ import { isLive, type Match, ORDERS, unavailableMw } from '@/services/outages/ma
 import { lowestMw } from '@/services/outages/merge.js';
 import { absentNotes, outcomeOf } from '@/services/outages/months.js';
 import { findOutages } from '@/services/outages/search.js';
-import { energyLost, outageTotalsInSlices, withMemory } from '@/services/outages/totals.js';
+import { outageTotalsInSlices, withMemory } from '@/services/outages/totals.js';
 import { roundPower } from '@/services/rounding.js';
 import { chunksOf, eachSlice } from '@/services/series/slices.js';
 import { isNow, monthsOf, parseWindow } from '@/services/time/window.js';
@@ -175,11 +176,18 @@ const rowSchema = z
     type: z.string().optional().describe('planned or forced.'),
     start: z.string().describe('Start of the whole outage, local time.'),
     expected_end: z.string().describe('Expected end of the whole outage.'),
-    available_mw: z.number().optional().describe('Capacity left, lowest in the window.'),
+    available_mw: z
+      .number()
+      .optional()
+      .describe(
+        'Capacity left at the first greatest generation loss, otherwise the lowest published value in the window.',
+      ),
     installed_mw: z
       .number()
       .optional()
-      .describe('Registered capacity. Absent when unknown, and then so is what is unavailable.'),
+      .describe(
+        'Registered capacity at the first greatest generation loss, or at the first step if loss is zero or unknown. Absent when unknown.',
+      ),
     unavailable_mw: z.number().optional().describe('Installed minus available capacity.'),
     unavailable_mwh: z
       .number()
@@ -257,10 +265,12 @@ export const searchOutages = tool('eurogrid_search_outages', {
     fuels: listInput(
       `Generation only: fuels or groups, such as "nuclear", "coal", "hydro". ${COAL_AND_GAS} Default: all.`,
     ),
-    asset: textInput(
+    asset: wordInput(
+      'Flamanville',
       'Part of an asset\'s name, or its EIC code: "Flamanville", or with kind "transmission" a line or cable such as "nordlink". A plant\'s name also finds its units, and where no plant has the name, a place finds the plants there: "Temelín".',
     ),
-    text: textInput(
+    text: wordInput(
+      'maintenance',
       'Words that must all appear in the operator\'s reason or comment; the start of a word is enough, and accents are ignored. Operators use their own wording: French nuclear notices say "environmental issues", not "river temperature".',
     ),
     min_unavailable_mw: numberInput(
@@ -447,7 +457,7 @@ export const searchOutages = tool('eurogrid_search_outages', {
       [input.type, input.asset, input.text, input.min_unavailable_mw].some(
         (filter) => filter !== undefined,
       );
-    const unrated = (totals?.byFuel ?? []).reduce((n, fuel) => n + fuel.units_without_installed, 0);
+    const unrated = totals?.units.filter((unit) => unit.unavailable_mw === undefined).length ?? 0;
     const envelope = {
       ...buildEnvelope({
         use: 'outage',
@@ -462,6 +472,11 @@ export const searchOutages = tool('eurogrid_search_outages', {
           isLoaded &&
             unrated > 0 &&
             `The loss of ${unrated} of the units in totals isn't known: the registry has no usable capacity for ${unrated === 1 ? 'it, or its notice' : 'them, or their notices'} ${unrated === 1 ? "doesn't" : "don't"} say how much is left. ${unrated === 1 ? 'It counts' : 'They count'} in units, but not in the MW or MWh.`,
+          isLoaded &&
+            totals?.units.some(
+              (unit) => unit.installed_mw === undefined && unit.unavailable_mw !== undefined,
+            ) === true &&
+            'Registered capacity is unknown at peak loss for at least one entry. Totals include known unit losses.',
           isLoaded &&
             found.unrated > 0 &&
             `min_unavailable_mw leaves out ${found.unrated} ${found.unrated === 1 ? 'notice' : 'notices'} whose loss isn't known: the registry has no usable capacity for the unit, or the notice doesn't say how much is left.`,
@@ -728,9 +743,7 @@ function rowOf(
       installed_mw: installed,
       unavailable_mw: lost === undefined ? undefined : roundPower(lost),
       unavailable_mwh:
-        installed === undefined || lost === undefined || window.from === window.to
-          ? undefined
-          : roundPower(energyLost(notice, installed, window)),
+        match.generation?.mwh === undefined ? undefined : roundPower(match.generation.mwh),
     },
     transmission:
       notice.dataset === 'transmission_outages'

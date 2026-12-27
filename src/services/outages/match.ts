@@ -5,15 +5,17 @@
 
 import type { FoldedNotice } from '@/services/outages/fold.js';
 import { lowestMw } from '@/services/outages/merge.js';
-import { registeredMw, segmentsIn } from '@/services/outages/totals.js';
+import { energyOf, generationLoss, segmentsIn } from '@/services/outages/totals.js';
 import type { Segment, Span, StoredNotice } from '@/services/types.js';
 import type { UnitIndex } from '@/services/units/registry.js';
 
 /** A notice against the window of its area. */
 export interface Match {
+  /** Only for a generation asset. Undefined MW means no step had both capacities. */
+  generation?: { mw: number | undefined; mwh: number | undefined };
   /** Registered for a plant or unit, as filed for a line or a wind farm connection. */
   installed: number | undefined;
-  /** Capacity left at the lowest point in the window; null when none is published. */
+  /** Capacity left at peak generation loss, otherwise the lowest published capacity. */
   lowest: number | null;
   notice: FoldedNotice;
   /** The notice's segments inside the window. None when it isn't in force there. */
@@ -31,10 +33,22 @@ export function measure(
   units: UnitIndex | undefined,
 ): Match {
   const steps = segmentsIn(notice, window);
-  const installed =
-    units && notice.assetCodes && steps.length > 0
-      ? registeredMw(units, notice.assetCodes, window)
-      : (notice.installedMw ?? undefined);
+  if (units && notice.assetCodes && steps.length > 0) {
+    const { installed, available, lost, peak } = generationLoss(units, notice.assetCodes, steps);
+    return {
+      installed,
+      lowest: available,
+      notice,
+      steps,
+      window,
+      zone,
+      generation: {
+        mw: peak,
+        mwh: peak === undefined || window.from === window.to ? undefined : energyOf(lost),
+      },
+    };
+  }
+  const installed = notice.installedMw ?? undefined;
   return { installed, lowest: lowestMw(steps), notice, steps, window, zone };
 }
 
@@ -45,8 +59,9 @@ export const isElsewhere = ({ steps }: Match): boolean => steps.length === 0;
 export const isLive = ({ current, status }: StoredNotice): boolean =>
   current && status === 'Active';
 
-/** MW lost at the lowest point, or undefined when the capacity isn't known. */
-export function unavailableMw({ installed, lowest }: Match): number | undefined {
+/** Greatest known loss in MW, absent when the capacity isn't known. */
+export function unavailableMw({ generation, installed, lowest }: Match): number | undefined {
+  if (generation) return generation.mw;
   if (installed === undefined || lowest === null) return;
   return Math.max(0, installed - lowest);
 }
