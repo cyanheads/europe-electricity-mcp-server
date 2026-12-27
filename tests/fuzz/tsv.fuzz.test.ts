@@ -3,7 +3,7 @@
  * @module tests/fuzz/tsv.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { readSeries } from '@/services/cache/reader.js';
 import { readTsv } from '@/services/cache/tsv.js';
@@ -104,7 +104,7 @@ function expected(cells: readonly string[]): unknown {
 it('the row reader agrees with a split at every tab, on any file cut into any chunks', async () => {
   let compared = 0;
   await fc.assert(
-    fc.asyncProperty(
+    fc.property(
       fc.array(line, { minLength: 1, maxLength: 30 }),
       fc.constantFrom('\n', '\r\n'),
       fc.boolean(),
@@ -166,7 +166,7 @@ it('a file of rows in any order gives the newest value of each interval', async 
   });
   let compared = 0;
   await fc.assert(
-    fc.asyncProperty(fc.array(row, { minLength: 80, maxLength: 120 }), async (rows) => {
+    fc.property(fc.array(row, { minLength: 80, maxLength: 120 }), async (rows) => {
       const newest = new Map<string, { updated: number; value: number }>();
       let gaveWay = 0;
       for (const { area, column, fuel, minutes, slot, updated, value } of rows) {

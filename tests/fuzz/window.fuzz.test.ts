@@ -4,7 +4,7 @@
  */
 
 import type { McpError } from '@cyanheads/mcp-ts-core/errors';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { AREAS } from '@/data/areas.generated.js';
 import { monthsOf, parseWindow } from '@/services/time/window.js';
@@ -24,16 +24,16 @@ const read = (from: string, to: string, own: { maxDays?: number; zone: string })
   parseWindow({ from, to }, { maxDays: 366, newestEnd: null, now: LAST, ...own });
 
 describe('local time', () => {
-  it('names the same moment when its text is read back', () => {
-    fc.assert(
+  it('names the same moment when its text is read back', async () => {
+    await fc.assert(
       fc.property(moment, zone, (sec, name) => {
         expect(Date.parse(formatLocal(sec, name)) / 1000).toBe(sec);
       }),
     );
   });
 
-  it('agrees with the calendar of the runtime', () => {
-    fc.assert(
+  it('agrees with the calendar of the runtime', async () => {
+    await fc.assert(
       fc.property(moment, zone, (sec, name) => {
         const calendar = new Intl.DateTimeFormat('sv-SE', {
           dateStyle: 'short',
@@ -47,9 +47,9 @@ describe('local time', () => {
     );
   });
 
-  it('puts every moment in one bucket, whose end starts the next', () => {
+  it('puts every moment in one bucket, whose end starts the next', async () => {
     const size = fc.constantFrom('hour', 'day', 'week', 'month');
-    fc.assert(
+    await fc.assert(
       fc.property(moment, zone, size, (sec, name, to) => {
         const start = bucketStart(sec, to, name);
         const end = bucketEnd(sec, to, name);
@@ -63,8 +63,8 @@ describe('local time', () => {
 });
 
 describe('windows', () => {
-  it('of dates hold whole local days that follow each other', () => {
-    fc.assert(
+  it('of dates hold whole local days that follow each other', async () => {
+    await fc.assert(
       fc.property(dayNumber, fc.integer({ min: 0, max: 365 }), zone, (first, more, name) => {
         const window = read(dateOf(first), dateOf(first + more), { zone: name });
         const next = read(dateOf(first + more + 1), dateOf(first + more + 1), { zone: name });
@@ -74,8 +74,8 @@ describe('windows', () => {
     );
   });
 
-  it('that are too long come with two calls that work, start at the start and follow each other', () => {
-    fc.assert(
+  it('that are too long come with two calls that work, start at the start and follow each other', async () => {
+    await fc.assert(
       fc.property(dayNumber, fc.integer({ min: 92, max: 400 }), zone, (first, more, name) => {
         const own = { maxDays: 92, zone: name };
         let hint = '';
@@ -96,14 +96,14 @@ describe('windows', () => {
     );
   });
 
-  it('of any text are read or refused as invalid, and never fail otherwise', () => {
+  it('of any text are read or refused as invalid, and never fail otherwise', async () => {
     const typed = fc.oneof(
       fc.string(),
       fc.stringMatching(
         /^20[0-3]\d-[01]\d(-[0-3]\d([T ][0-2]\d:[0-6]\d(:[0-6]\d)?(Z|[+-]\d{2}(:?\d{2})?)?)?)?$/,
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(typed, typed, zone, (from, to, name) => {
         try {
           const window = read(from, to, { zone: name });
@@ -117,8 +117,8 @@ describe('windows', () => {
     );
   });
 
-  it('touch the months from their first to their last second', () => {
-    fc.assert(
+  it('touch the months from their first to their last second', async () => {
+    await fc.assert(
       fc.property(moment, fc.integer({ min: 1, max: 400 * DAY }), (from, length) => {
         const months = monthsOf({ from, to: from + length });
         const monthOf = (sec: number) => new Date(sec * 1000).toISOString().slice(0, 7);
